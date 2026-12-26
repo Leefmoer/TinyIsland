@@ -269,6 +269,7 @@ pub const WM_CTLCOLOREDIT: UINT = 0x0133;
 pub const WM_APP_TRAY: UINT = 0x0800;
 pub const WM_APP_FAVICON: UINT = 0x0801;
 pub const WM_APP_PASTE: UINT = 0x0802;
+pub const WM_APP_UPDATE: UINT = 0x0803;
 pub const WH_KEYBOARD_LL: c_int = 13;
 
 pub const ES_AUTOHSCROLL: DWORD = 0x0080;
@@ -297,10 +298,14 @@ pub const FILE_ATTRIBUTE_DIRECTORY: DWORD = 0x0000_0010;
 pub const FILE_ATTRIBUTE_NORMAL: DWORD = 0x0000_0080;
 
 pub const NIM_ADD: UINT = 0x0000_0000;
+pub const NIM_MODIFY: UINT = 0x0000_0001;
 pub const NIM_DELETE: UINT = 0x0000_0002;
 pub const NIF_MESSAGE: UINT = 0x0000_0001;
 pub const NIF_ICON: UINT = 0x0000_0002;
 pub const NIF_TIP: UINT = 0x0000_0004;
+pub const NIF_INFO: UINT = 0x0000_0010;
+pub const NIIF_INFO: DWORD = 0x0000_0001;
+pub const SYNCHRONIZE: DWORD = 0x0010_0000;
 pub const IMAGE_ICON: UINT = 1;
 pub const LR_LOADFROMFILE: UINT = 0x0000_0010;
 pub const LR_SHARED: UINT = 0x0000_8000;
@@ -320,6 +325,7 @@ extern "system" {
     pub fn OpenProcess(dwDesiredAccess: DWORD, bInheritHandle: BOOL, dwProcessId: DWORD) -> HANDLE;
     pub fn QueryFullProcessImageNameW(hProcess: HANDLE, dwFlags: DWORD, lpExeName: *mut u16, lpdwSize: *mut DWORD) -> BOOL;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
+    pub fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) -> DWORD;
     pub fn GetTickCount64() -> u64;
     pub fn GlobalAlloc(uFlags: UINT, dwBytes: usize) -> HGLOBAL;
     pub fn GlobalFree(hMem: HGLOBAL) -> HGLOBAL;

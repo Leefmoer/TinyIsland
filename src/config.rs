@@ -439,7 +439,7 @@ pub fn host_of(url: &str) -> String {
 // ---------- Tiny JSON parser ----------
 
 #[derive(Clone, Debug)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Str(String),
     Num(f64),
@@ -448,49 +448,49 @@ enum Json {
 }
 
 impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
             _ => None,
         }
     }
-    fn as_usize(&self) -> Option<usize> {
+    pub(crate) fn as_usize(&self) -> Option<usize> {
         match self {
             Json::Num(n) => Some(*n as usize),
             _ => None,
         }
     }
-    fn as_u32(&self) -> Option<u32> {
+    pub(crate) fn as_u32(&self) -> Option<u32> {
         match self {
             Json::Num(n) => Some(*n as u32),
             _ => None,
         }
     }
-    fn as_i32(&self) -> Option<i32> {
+    pub(crate) fn as_i32(&self) -> Option<i32> {
         match self {
             Json::Num(n) => Some(*n as i32),
             _ => None,
         }
     }
-    fn as_i64(&self) -> Option<i64> {
+    pub(crate) fn as_i64(&self) -> Option<i64> {
         match self {
             Json::Num(n) => Some(*n as i64),
             _ => None,
         }
     }
-    fn as_arr(&self) -> Option<&[Json]> {
+    pub(crate) fn as_arr(&self) -> Option<&[Json]> {
         match self {
             Json::Arr(a) => Some(a),
             _ => None,
         }
     }
-    fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             Json::Str(s) if s == "true" => Some(true),
             Json::Str(s) if s == "false" => Some(false),
@@ -668,6 +668,11 @@ fn utf8_len(b: u8) -> Option<usize> {
     else if b & 0xF0 == 0xE0 { Some(3) }
     else if b & 0xF8 == 0xF0 { Some(4) }
     else { None }
+}
+
+/// Parse arbitrary JSON (used by the updater manifest).
+pub(crate) fn parse_json(s: &str) -> Result<Json, String> {
+    Parser::new(s).parse()
 }
 
 pub fn parse_config(s: &str) -> Result<Config, String> {

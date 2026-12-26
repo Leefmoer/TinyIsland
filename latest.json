@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "notes": "新增自动更新：每次启动静默检查新版本，后台下载并校验 SHA-256，完成后托盘提示「已更新，重启生效」。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.2.0/TinyIsland.exe",
+  "mirrors": [
+    "https://cdn.jsdelivr.net/gh/Leefmoer/TinyIsland@v0.2.0/TinyIsland.exe",
+    "https://fastly.jsdelivr.net/gh/Leefmoer/TinyIsland@v0.2.0/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.2.0/TinyIsland.exe"
+  ],
+  "sha256": "970570410c051ae6a42e2afe37d4c26a12eaada04a79f33be5069bd1d0ac9f9c",
+  "size": 798208
+}

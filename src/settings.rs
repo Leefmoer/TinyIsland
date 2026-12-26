@@ -319,7 +319,7 @@ fn paint(cw: i32, ch: i32, v: &View) -> (Canvas, Out) {
             if active { C_TEXT } else { C_SUB }, 0);
         out.hit(nav_x, ny, nav_w, nav_h, act);
     }
-    c.text_cy(bx, ch - p(24), "v0.1.0", fs(10), win::FW_NORMAL, C_MUTED, 0);
+    c.text_cy(bx, ch - p(24), concat!("v", env!("CARGO_PKG_VERSION")), fs(10), win::FW_NORMAL, C_MUTED, 0);
 
     // ---- close button (top-right) ----
     let cb = p(30);

@@ -17,6 +17,7 @@ mod preview;
 mod settings;
 mod todo;
 mod ui;
+mod update;
 mod win;
 
 use config::Config;
@@ -59,6 +60,7 @@ const MENU_TAB_DEL: usize = 18;
 const MENU_TODO_TOGGLE: usize = 19;
 const MENU_TODO_EDIT: usize = 20;
 const MENU_TODO_DEL: usize = 21;
+const MENU_INSTALL_UPDATE: usize = 22;
 /// Pixels the cursor must travel with the button held before an icon card
 /// turns into an in-island drag reorder or an OLE drag back to Explorer.
 const DRAG_THRESHOLD: i32 = 6;
@@ -141,6 +143,8 @@ struct App {
     /// 待办 page: completed section expanded?
     todo_show_done: bool,
     icon_sig: String,
+    /// A newer exe has been downloaded and is waiting for a restart.
+    update_ready: Option<update::Ready>,
 }
 
 static mut APP_PTR: *mut App = ptr::null_mut();
@@ -1666,13 +1670,16 @@ unsafe fn show_tray_menu(app: &mut App) {
     win::GetCursorPos(&mut pt);
     let visible = win::IsWindowVisible(app.hwnd) != 0;
     let label = if visible { "隐藏灵动岛" } else { "显示灵动岛" };
-    let items = vec![
+    let mut items = vec![
         MenuItem::new(MENU_SHOW, label),
         MenuItem::new(MENU_SETTINGS, "设置…").icon(0xE713),
         MenuItem::new(MENU_CONFIG, "编辑 config.json").icon(0xE70F),
         MenuItem::new(MENU_REFRESH, "刷新图标").icon(0xE72C),
-        MenuItem::new(MENU_EXIT, "退出").sep(),
     ];
+    if let Some(u) = &app.update_ready {
+        items.push(MenuItem::new(MENU_INSTALL_UPDATE, &format!("重启并更新到 v{}", u.version)).icon(0xE896));
+    }
+    items.push(MenuItem::new(MENU_EXIT, "退出").sep());
     begin_modal(app);
     let cmd = menu::popup(app.hwnd, &ui::Look::of(&app.cfg), app.scale, pt.x, pt.y, items);
     end_modal(app_mut());
@@ -1704,11 +1711,57 @@ unsafe fn show_tray_menu(app: &mut App) {
             reload_icons(app);
             redraw(app);
         }
+        MENU_INSTALL_UPDATE => {
+            if update::apply_now() {
+                // WM_DESTROY tears down the tray icon and ends the message loop;
+                // the freshly launched process waits for this PID to exit first.
+                win::PostMessageW(app.hwnd, win::WM_DESTROY, 0, 0);
+            } else {
+                update::show_balloon(
+                    app.hwnd, TRAY_ID, app.tray_icon,
+                    "Tiny Island 更新失败",
+                    "无法替换程序文件，请退出 Tiny Island 后重新启动再试。",
+                );
+            }
+        }
         MENU_EXIT => {
             win::PostMessageW(app.hwnd, win::WM_DESTROY, 0, 0);
         }
         _ => {}
     }
+}
+
+unsafe fn set_tray_tip(hwnd: HWND, icon: HICON, tip: &str) {
+    let mut nid: win::NOTIFYICONDATAW = Default::default();
+    nid.cbSize = size_of::<win::NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ID;
+    nid.uFlags = win::NIF_TIP | win::NIF_ICON;
+    nid.hIcon = icon;
+    let w = win::wide(tip);
+    for (i, ch) in w.iter().take(nid.szTip.len() - 1).enumerate() {
+        nid.szTip[i] = *ch;
+    }
+    win::Shell_NotifyIconW(win::NIM_MODIFY, &mut nid);
+}
+
+/// Background update check finished: remember the ready update, update the
+/// tray tooltip and pop the "已更新，重启生效" balloon.
+unsafe fn on_update_ready(app: &mut App) {
+    let Some(ready) = update::take_ready() else { return };
+    set_tray_tip(
+        app.hwnd,
+        app.tray_icon,
+        &format!("Tiny Island 灵动岛 · v{} 已更新，重启生效", ready.version),
+    );
+    update::show_balloon(
+        app.hwnd,
+        TRAY_ID,
+        app.tray_icon,
+        "Tiny Island 已更新",
+        &format!("v{} 已下载完成，重启生效。右键托盘图标选择「重启并更新」。", ready.version),
+    );
+    app.update_ready = Some(ready);
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> isize {
@@ -2121,6 +2174,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             }
             0
         }
+        win::WM_APP_UPDATE => {
+            on_update_ready(app);
+            0
+        }
         win::WM_TIMER => {
             match wparam as UINT {
                 TIMER_FULLSCREEN => {
@@ -2238,12 +2295,21 @@ unsafe fn load_app_icon(cx: i32, cy: i32) -> HICON {
 
 fn main() {
     unsafe {
+        // Relaunched by an update: wait for the old instance to release the mutex.
+        if let Some(pid) = update::wait_pid_from_args() {
+            update::wait_for_pid(pid);
+        }
         let mutex = win::CreateMutexW(ptr::null(), 1, win::wide("TinyIsland_SingleInstance_2026").as_ptr());
         if mutex != 0 && win::GetLastError() == win::ERROR_ALREADY_EXISTS {
             win::CloseHandle(mutex);
             return;
         }
         config::log::clear();
+        // A previous launch downloaded a newer exe: swap it in, launch it and exit.
+        if update::apply_pending_on_startup() {
+            win::CloseHandle(mutex);
+            return;
+        }
         // OleInitialize (STA + OLE) is required by DoDragDrop; plain CoInitializeEx makes
         // DoDragDrop fail with CO_E_NOTINITIALIZED (drag-out then silently did nothing).
         win::OleInitialize(ptr::null());
@@ -2335,6 +2401,7 @@ fn main() {
             note_sig: Vec::new(),
             todo_show_done: false,
             icon_sig: String::new(),
+            update_ready: None,
         };
         APP_PTR = &mut app as *mut App;
         app_mut().favicons.sync(&app_mut().cfg);
@@ -2356,6 +2423,8 @@ fn main() {
         win::Shell_NotifyIconW(win::NIM_ADD, &mut nid);
 
         win::SetTimer(hwnd, TIMER_FULLSCREEN, 400, None);
+        // Check for a newer release once per launch (background thread, silent).
+        update::start_check(hwnd, TRAY_ID, tray_icon);
 
         let mut msg = win::MSG {
             hwnd: 0, message: 0, wParam: 0, lParam: 0, time: 0, pt: win::POINT::default(),
