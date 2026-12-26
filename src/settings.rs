@@ -44,6 +44,8 @@ enum Act {
     Preset(u32),
     SliderW,
     SliderH,
+    /// Collapsed-island proximity trigger margin (px).
+    SliderProx,
     ThemePick(usize),
     AllTab(bool),
     SiteAllTab(bool),
@@ -85,6 +87,7 @@ struct State {
     site_list_rect: (i32, i32, i32, i32),
     slider_w: (i32, i32),
     slider_h: (i32, i32),
+    slider_prox: (i32, i32),
     drag: Option<Act>,
     cw: i32,
     ch: i32,
@@ -202,6 +205,7 @@ struct Out {
     site_list: (i32, i32, i32, i32),
     slider_w: (i32, i32),
     slider_h: (i32, i32),
+    slider_prox: (i32, i32),
 }
 
 impl Out {
@@ -410,23 +414,34 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
         ("开启", Act::HoverTab(true), v.work.hover_switch_tab),
         ("关闭", Act::HoverTab(false), !v.work.hover_switch_tab));
 
-    // ---- 自动收回延迟 ----
+    // ---- 鼠标靠近触发展开 ----
     let c3y = c2y + c2h + p(10);
-    let c3h = p(118);
+    let c3h = p(126);
     draw_card(c, cx0, c3y, w, c3h, p(14));
-    card_icon(c, cx0 + p(34), c3y + p(34), p(17), 0xE916);
-    c.text(tx, c3y + p(13), "鼠标移出后自动收回延迟", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
-    c.text(tx, c3y + p(35), "灵动岛展开后，光标离开多久自动收起", fs(11), win::FW_NORMAL, C_MUTED, 0);
+    card_icon(c, cx0 + p(34), c3y + p(34), p(17), 0xE7C9);
+    c.text(tx, c3y + p(13), "鼠标靠近触发展开", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c3y + p(35), "缩起时，光标靠近灵动岛多少像素内自动展开（0 = 仅悬停到灵动岛上才展开）",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+    out.slider_prox = paint_slider(c, v, out, cx0 + p(16), c3y + p(62), w - p(32),
+        "靠近触发距离", v.work.hover_expand_px, config::PROX_MIN, config::PROX_MAX, Act::SliderProx);
+
+    // ---- 自动收回延迟 ----
+    let c4y = c3y + c3h + p(10);
+    let c4h = p(118);
+    draw_card(c, cx0, c4y, w, c4h, p(14));
+    card_icon(c, cx0 + p(34), c4y + p(34), p(17), 0xE916);
+    c.text(tx, c4y + p(13), "鼠标移出后自动收回延迟", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c4y + p(35), "灵动岛展开后，光标离开多久自动收起", fs(11), win::FW_NORMAL, C_MUTED, 0);
     {
         let fh = p(32);
         let fw = p(78);
         let fx = ir - p(34) - fw;
-        let fy = c3y + p(16);
+        let fy = c4y + p(16);
         draw_field(c, fx, fy, fw, fh, p(9), v.editing == Some(F_DELAY));
         out.fields.push((F_DELAY, (fx, fy, fw, fh)));
         c.text_cy(fx + fw + p(8), fy + fh / 2, "毫秒", fs(11), win::FW_NORMAL, C_SUB, 0);
     }
-    let py = c3y + p(72);
+    let py = c4y + p(72);
     let mut px = cx0 + p(16);
     for preset in [150u32, 280, 450, 800] {
         let act = Act::Preset(preset);
@@ -936,7 +951,7 @@ unsafe fn exec(st: &mut State, act: Act) {
             preview_changed(st);
             invalidate(st);
         }
-        Act::SliderW | Act::SliderH => {}
+        Act::SliderW | Act::SliderH | Act::SliderProx => {}
         Act::Save => {
             if let Ok(d) = get_text(hwnd, F_DELAY).trim().parse::<u32>() {
                 st.work.collapse_delay_ms = d.clamp(80, 5000);
@@ -963,9 +978,10 @@ unsafe fn exec(st: &mut State, act: Act) {
 const SLIDER_PREVIEW_MS: u64 = 33;
 
 unsafe fn apply_slider(st: &mut State, act: Act, x: i32, force: bool) {
-    let (geom, min, max, step, is_w) = match act {
-        Act::SliderW => (st.slider_w, config::ISLAND_W_MIN, config::ISLAND_W_MAX, 10, true),
-        Act::SliderH => (st.slider_h, config::ISLAND_H_MIN, config::ISLAND_H_MAX, 2, false),
+    let (geom, min, max, step) = match act {
+        Act::SliderW => (st.slider_w, config::ISLAND_W_MIN, config::ISLAND_W_MAX, 10),
+        Act::SliderH => (st.slider_h, config::ISLAND_H_MIN, config::ISLAND_H_MAX, 2),
+        Act::SliderProx => (st.slider_prox, config::PROX_MIN, config::PROX_MAX, 1),
         _ => return,
     };
     let (x0, x1) = geom;
@@ -973,13 +989,17 @@ unsafe fn apply_slider(st: &mut State, act: Act, x: i32, force: bool) {
     let t = ((x - x0) as f32 / (x1 - x0) as f32).clamp(0.0, 1.0);
     let raw = min as f32 + (max - min) as f32 * t;
     let v = (((raw / step as f32).round() as i32) * step).clamp(min, max);
-    let cur = if is_w { st.work.island_width } else { st.work.island_height };
+    let cur = match act {
+        Act::SliderW => st.work.island_width,
+        Act::SliderH => st.work.island_height,
+        _ => st.work.hover_expand_px,
+    };
     if cur == v && !force { return; }
     if cur != v {
-        if is_w {
-            st.work.island_width = v;
-        } else {
-            st.work.island_height = v;
+        match act {
+            Act::SliderW => st.work.island_width = v,
+            Act::SliderH => st.work.island_height = v,
+            _ => st.work.hover_expand_px = v,
         }
     }
     let now = win::GetTickCount64();
@@ -1103,7 +1123,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             let x = (lparam & 0xffff) as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as i16 as i32;
             let h = hit_test(&st.hits, x, y);
-            if matches!(h, Some(Act::SliderW) | Some(Act::SliderH)) {
+            if matches!(h, Some(Act::SliderW) | Some(Act::SliderH) | Some(Act::SliderProx)) {
                 let act = h.unwrap();
                 st.drag = Some(act.clone());
                 apply_slider(st, act, x, true);
@@ -1228,6 +1248,7 @@ impl State {
         self.site_list_rect = out.site_list;
         self.slider_w = out.slider_w;
         self.slider_h = out.slider_h;
+        self.slider_prox = out.slider_prox;
 
         // Position / show native EDIT controls inside the drawn field boxes.
         // Hide inputs that do not belong to the current page first.
@@ -1373,6 +1394,7 @@ pub unsafe fn open_settings_at(owner: HWND, cfg: &Config, start_page: usize) -> 
         site_list_rect: (0, 0, 0, 0),
         slider_w: (0, 0),
         slider_h: (0, 0),
+        slider_prox: (0, 0),
         drag: None,
         cw,
         ch: rc.bottom - rc.top,
@@ -1813,7 +1835,8 @@ mod preview_tests {
             let has_features = count(&|a| matches!(a, Act::FeatureTab(_)));
             let has_presets = count(&|a| matches!(a, Act::Preset(_)));
             let has_themes = count(&|a| matches!(a, Act::ThemePick(_)));
-            let has_sliders = count(&|a| matches!(a, Act::SliderW | Act::SliderH));
+            let has_sliders = count(&|a| matches!(a, Act::SliderW | Act::SliderH | Act::SliderProx));
+            let has_prox = count(&|a| matches!(a, Act::SliderProx));
             let has_reset = count(&|a| matches!(a, Act::ResetSize));
             let has_rows = count(&|a| matches!(a, Act::Rows(_) | Act::Cols(_)));
             let field_ids: Vec<usize> = out.fields.iter().map(|f| f.0).collect();
@@ -1823,13 +1846,15 @@ mod preview_tests {
                     assert_eq!(has_features, 4, "常规页应有 4 个功能标签开关");
                     assert_eq!(has_hover, 2, "常规页应有「鼠标悬浮切换标签」开关");
                     assert_eq!(has_presets, 4, "常规页应有 4 个延迟预设");
+                    assert_eq!(has_prox, 1, "常规页应有「靠近触发展开」滑块");
                     assert_eq!(field_ids, vec![F_DELAY]);
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
-                        && has_themes == 0 && has_sliders == 0 && has_rows == 0);
+                        && has_themes == 0 && has_rows == 0);
                 }
                 PAGE_LOOK => {
                     assert_eq!(has_themes, 5, "外观页应有 5 套主题");
                     assert_eq!(has_sliders, 2, "外观页应有宽高两根滑块");
+                    assert_eq!(has_prox, 0);
                     assert_eq!(has_reset, 1);
                     assert!(field_ids.is_empty());
                     assert!(has_all == 0 && has_site_all == 0 && has_features == 0 && has_hover == 0);

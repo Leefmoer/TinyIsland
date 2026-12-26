@@ -32,6 +32,10 @@ use win::{HICON, HWND, LPARAM, UINT, WPARAM};
 const TIMER_FULLSCREEN: UINT = 1;
 const TIMER_COLLAPSE: UINT = 2;
 const TIMER_TODO: UINT = 3;
+/// Polls the cursor while the island is collapsed and expands it when the
+/// pointer enters the configured proximity margin (`cfg.hover_expand_px`).
+const TIMER_PROXIMITY: UINT = 4;
+const PROXIMITY_INTERVAL_MS: UINT = 40;
 /// Feature-tab indices (fixed; visibility comes from config.show_*).
 const TAB_SITES: usize = 0;
 const TAB_ICONS: usize = 1;
@@ -111,6 +115,10 @@ struct App {
     hover: Option<usize>,
     hits: Vec<ui::Hit>,
     tracking: bool,
+    /// Proximity trigger is "armed" once the cursor has been seen outside the
+    /// margin while collapsed; prevents re-expanding right after a collapse
+    /// when the pointer is still inside the margin.
+    prox_armed: bool,
     fullscreen_hidden: bool,
     modal: usize,
     scale: f32,
@@ -298,14 +306,32 @@ unsafe fn redraw(app: &mut App) {
     } else {
         win::KillTimer(app.hwnd, TIMER_TODO);
     }
+    // Proximity expansion: only needed while collapsed with a positive margin.
+    // The WM_TIMER handler ignores ticks while hidden (tray / fullscreen).
+    if !app.expanded && app.cfg.hover_expand_px > 0 && !app.fullscreen_hidden {
+        win::SetTimer(app.hwnd, TIMER_PROXIMITY, PROXIMITY_INTERVAL_MS, None);
+    } else {
+        win::KillTimer(app.hwnd, TIMER_PROXIMITY);
+    }
 }
 
-unsafe fn cursor_over_island(hwnd: HWND) -> bool {
+/// Pure geometry helper: is the point inside the rect grown by `margin` px?
+fn point_within_margin(px: i32, py: i32, l: i32, t: i32, r: i32, b: i32, margin: i32) -> bool {
+    let m = margin.max(0);
+    px >= l - m && px < r + m && py >= t - m && py < b + m
+}
+
+/// Whether the cursor is inside the window rect grown by `margin` px on every side.
+unsafe fn cursor_within(hwnd: HWND, margin: i32) -> bool {
     let mut pt = win::POINT::default();
     if win::GetCursorPos(&mut pt) == 0 { return false; }
     let mut r = win::RECT::default();
     if win::GetWindowRect(hwnd, &mut r) == 0 { return false; }
-    pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+    point_within_margin(pt.x, pt.y, r.left, r.top, r.right, r.bottom, margin)
+}
+
+unsafe fn cursor_over_island(hwnd: HWND) -> bool {
+    cursor_within(hwnd, 0)
 }
 
 /// Low-level keyboard hook callback. The island is a no-activate tool window,
@@ -654,6 +680,7 @@ unsafe fn run_action(app: &mut App, action: Action) {
         }
         Action::Close => {
             app.expanded = false;
+            app.prox_armed = false;
             app.pinned = false;
             app.hover = None;
             set_window_active(app, false);
@@ -1605,6 +1632,7 @@ pub(crate) unsafe fn files_drag_leave() {
     if app.drag_files_expanded {
         app.drag_files_expanded = false;
         app.expanded = false;
+        app.prox_armed = false;
         app.hover = None;
         app.page = 0;
         set_window_active(app, false);
@@ -1656,6 +1684,7 @@ unsafe fn show_tray_menu(app: &mut App) {
                 win::ShowWindow(app.hwnd, win::SW_HIDE);
             } else {
                 app.expanded = false;
+                app.prox_armed = false;
                 app.pinned = false;
                 redraw(app);
                 win::ShowWindow(app.hwnd, win::SW_SHOWNORMAL);
@@ -2099,6 +2128,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     if fs && !app.fullscreen_hidden {
                         app.fullscreen_hidden = true;
                         app.expanded = false;
+                        app.prox_armed = false;
                         app.pinned = false;
                         set_window_active(app, false);
                         win::KillTimer(hwnd, TIMER_COLLAPSE);
@@ -2132,11 +2162,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                             track_leave(app);
                         } else {
                             app.expanded = false;
+                            // Stay disarmed until the cursor leaves the margin,
+                            // otherwise the proximity timer would re-expand at once.
+                            app.prox_armed = false;
                             app.hover = None;
                             app.page = 0;
                             set_window_active(app, false);
                             redraw(app);
                         }
+                    }
+                }
+                TIMER_PROXIMITY => {
+                    if app.expanded || app.fullscreen_hidden || app.modal != 0
+                        || win::IsWindowVisible(hwnd) == 0
+                    {
+                        return 0;
+                    }
+                    let margin = ui::scale_px(app.cfg.hover_expand_px.max(0), app.scale);
+                    if cursor_within(hwnd, margin) {
+                        if app.prox_armed {
+                            app.prox_armed = false;
+                            app.expanded = true;
+                            app.hover = None;
+                            win::KillTimer(hwnd, TIMER_COLLAPSE);
+                            redraw(app);
+                            // The pointer is inside the (now larger) expanded rect,
+                            // so arm leave tracking for the normal auto-collapse.
+                            app.tracking = false;
+                            track_leave(app);
+                        }
+                    } else {
+                        app.prox_armed = true;
                     }
                 }
                 _ => {}
@@ -2150,6 +2206,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                         win::ShowWindow(hwnd, win::SW_HIDE);
                     } else {
                         app.expanded = false;
+                        app.prox_armed = false;
                         app.pinned = false;
                         redraw(app);
                         win::ShowWindow(hwnd, win::SW_SHOWNORMAL);
@@ -2263,6 +2320,7 @@ fn main() {
             hover: None,
             hits: Vec::new(),
             tracking: false,
+            prox_armed: false,
             fullscreen_hidden: false,
             modal: 0,
             scale,
@@ -2338,6 +2396,23 @@ mod tests {
         for c in ["Chrome_WidgetWin_1", "ApplicationFrameWindow", "UnityWndClass", "TinyIslandClass", ""] {
             assert!(!is_desktop_surface_class(c), "{c}");
         }
+    }
+
+    #[test]
+    fn proximity_margin_geometry() {
+        // Collapsed bar: a 420x28 rect at the top of the screen.
+        let (l, t, r, b) = (750, 0, 1170, 28);
+        // Margin 0 behaves exactly like hovering the bar.
+        assert!(point_within_margin(760, 10, l, t, r, b, 0));
+        assert!(!point_within_margin(740, 10, l, t, r, b, 0));
+        assert!(!point_within_margin(760, 40, l, t, r, b, 0));
+        // With a margin the trigger zone grows on every side, keeping right/bottom exclusive.
+        assert!(point_within_margin(740, 10, l, t, r, b, 12));
+        assert!(point_within_margin(760, 39, l, t, r, b, 12));
+        assert!(!point_within_margin(737, 10, l, t, r, b, 12));
+        assert!(!point_within_margin(760, 40, l, t, r, b, 12));
+        // Negative margins are clamped to 0.
+        assert!(!point_within_margin(740, 10, l, t, r, b, -50));
     }
 
     #[test]

@@ -63,6 +63,12 @@ pub const ISLAND_H_MIN: i32 = 380;
 pub const ISLAND_H_MAX: i32 = 760;
 pub const ISLAND_H_DEFAULT: i32 = 422;
 
+/// Collapsed-island proximity trigger range (logical px, scaled by DPI).
+/// 0 = only expand while the pointer is over the collapsed bar itself.
+pub const PROX_MIN: i32 = 0;
+pub const PROX_MAX: i32 = 160;
+pub const PROX_DEFAULT: i32 = 0;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub websites: Vec<Website>,
@@ -71,6 +77,8 @@ pub struct Config {
     pub site_cols: usize,
     pub site_rows: usize,
     pub collapse_delay_ms: u32,
+    /// How close (px) the cursor must get to a collapsed island to expand it; 0 = on bar only.
+    pub hover_expand_px: i32,
     pub island_width: i32,
     pub island_height: i32,
     pub theme: String,
@@ -122,11 +130,12 @@ pub const DEFAULT_JSON: &str = r#"{
   "site_cols": 4,
   "site_rows": 2,
   "collapse_delay_ms": 280,
+  "hover_expand_px": 0,
   "island_width": 780,
   "island_height": 422,
   "theme": "glass",
   "show_all_tab": true,
-  "hover_switch_tab": true,
+  "hover_switch_tab": false,
   "icon_cols": 8,
   "cut_on_drop": true,
   "notes": [],
@@ -721,6 +730,8 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
     let site_cols = root.get("site_cols").and_then(|v| v.as_usize()).unwrap_or(4).clamp(2, 5);
     let site_rows = root.get("site_rows").and_then(|v| v.as_usize()).unwrap_or(2).clamp(1, 3);
     let collapse_delay_ms = root.get("collapse_delay_ms").and_then(|v| v.as_u32()).unwrap_or(280);
+    let hover_expand_px = root.get("hover_expand_px").and_then(|v| v.as_i32())
+        .unwrap_or(PROX_DEFAULT).clamp(PROX_MIN, PROX_MAX);
     let island_width = root.get("island_width").and_then(|v| v.as_i32())
         .unwrap_or(ISLAND_W_DEFAULT).clamp(ISLAND_W_MIN, ISLAND_W_MAX);
     let island_height = root.get("island_height").and_then(|v| v.as_i32())
@@ -728,7 +739,7 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
     let theme = root.get("theme").and_then(|v| v.as_str())
         .filter(|t| THEMES.contains(t)).unwrap_or("glass").to_string();
     let show_all_tab = root.get("show_all_tab").and_then(|v| v.as_bool()).unwrap_or(true);
-    let hover_switch_tab = root.get("hover_switch_tab").and_then(|v| v.as_bool()).unwrap_or(true);
+    let hover_switch_tab = root.get("hover_switch_tab").and_then(|v| v.as_bool()).unwrap_or(false);
     let icon_cols = root.get("icon_cols").and_then(|v| v.as_usize()).unwrap_or(8);
     let icon_cols = if icon_cols <= 6 { 6 } else if icon_cols <= 8 { 8 } else { 10 };
     let cut_on_drop = root.get("cut_on_drop").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -769,7 +780,7 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
     }
     Ok(Config {
         websites, site_tabs, site_show_all_tab, tabs, moved, site_cols, site_rows,
-        collapse_delay_ms, island_width, island_height, theme, show_all_tab,
+        collapse_delay_ms, hover_expand_px, island_width, island_height, theme, show_all_tab,
         hover_switch_tab, icon_cols, cut_on_drop, notes, todos,
         show_sites, show_icons, show_todos, show_notes,
     })
@@ -843,9 +854,9 @@ pub fn to_json(cfg: &Config) -> String {
         out.push_str(&jstr(t));
     }
     out.push_str(&format!(
-        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {}\n}}\n",
+        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {}\n}}\n",
         if cfg.site_show_all_tab { "true" } else { "false" },
-        cfg.cols(), cfg.rows(), cfg.collapse_delay_ms,
+        cfg.cols(), cfg.rows(), cfg.collapse_delay_ms, cfg.hover_expand_px,
         cfg.width(), cfg.height(), jstr(&cfg.theme),
         if cfg.show_all_tab { "true" } else { "false" },
         if cfg.hover_switch_tab { "true" } else { "false" },
@@ -900,6 +911,9 @@ mod tests {
         assert_eq!(c.todos.len(), 1);
         assert!(c.show_sites && c.show_icons && c.show_todos && c.show_notes);
         assert_eq!(c.visible_tabs(), vec![0, 1, 2, 3]);
+        // New defaults: hover-to-switch is opt-in; proximity expansion starts at 0 (bar only).
+        assert!(!c.hover_switch_tab);
+        assert_eq!(c.hover_expand_px, PROX_DEFAULT);
     }
     #[test]
     fn roundtrip() {
@@ -915,7 +929,8 @@ mod tests {
         c.island_height = 500;
         c.theme = "mecha".into();
         c.show_all_tab = false;
-        c.hover_switch_tab = false;
+        c.hover_switch_tab = true;
+        c.hover_expand_px = 48;
         c.icon_cols = 10;
         c.cut_on_drop = false;
         c.notes.push(Note {
@@ -945,7 +960,8 @@ mod tests {
         assert_eq!((c2.island_width, c2.island_height), (900, 500));
         assert_eq!(c2.theme, "mecha");
         assert!(!c2.show_all_tab);
-        assert!(!c2.hover_switch_tab);
+        assert!(c2.hover_switch_tab);
+        assert_eq!(c2.hover_expand_px, 48);
         assert_eq!(c2.icon_cols(), 10);
         assert_eq!(c2.icons_per_page(), 30);
         assert!(!c2.cut_on_drop);
@@ -971,7 +987,8 @@ mod tests {
         assert!(c.show_all_tab);
         assert_eq!(c.site_tabs, vec!["全部", "常用", "娱乐", "学习"]);
         assert!(c.site_show_all_tab);
-        assert!(c.hover_switch_tab);
+        assert!(!c.hover_switch_tab, "旧配置未写 hover_switch_tab 时默认关闭悬浮切换");
+        assert_eq!(c.hover_expand_px, PROX_DEFAULT);
         assert_eq!(c.icon_cols(), 8);
         assert!(c.cut_on_drop);
         assert!(c.notes.is_empty());
@@ -986,6 +1003,11 @@ mod tests {
         assert_eq!(parse_config(tiny).unwrap().icon_cols(), 6);
         let huge = r#"{ "websites": [], "tabs": [], "moved": [], "icon_cols": 99 }"#;
         assert_eq!(parse_config(huge).unwrap().icon_cols(), 10);
+        // Proximity trigger is clamped into [PROX_MIN, PROX_MAX].
+        let big_prox = r#"{ "websites": [], "tabs": [], "moved": [], "hover_expand_px": 999 }"#;
+        assert_eq!(parse_config(big_prox).unwrap().hover_expand_px, PROX_MAX);
+        let neg_prox = r#"{ "websites": [], "tabs": [], "moved": [], "hover_expand_px": -20 }"#;
+        assert_eq!(parse_config(neg_prox).unwrap().hover_expand_px, PROX_MIN);
         let bad_theme = r#"{ "websites": [], "tabs": [], "moved": [], "site_cols": 4, "site_rows": 2, "collapse_delay_ms": 280, "island_width": 99999, "island_height": 1, "theme": "nope" }"#;
         let c = parse_config(bad_theme).unwrap();
         assert_eq!((c.width(), c.height()), (ISLAND_W_MAX, ISLAND_H_MIN));
