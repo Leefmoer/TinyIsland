@@ -420,7 +420,7 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
     draw_card(c, cx0, c3y, w, c3h, p(14));
     card_icon(c, cx0 + p(34), c3y + p(34), p(17), 0xE7C9);
     c.text(tx, c3y + p(13), "鼠标靠近触发展开", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
-    c.text(tx, c3y + p(35), "缩起时，光标靠近灵动岛多少像素内自动展开（0 = 仅悬停到灵动岛上才展开）",
+    c.text(tx, c3y + p(35), "缩起时，光标进入灵动岛外围多少像素内自动展开（0 = 只有贴到顶部细条上才展开）",
         fs(11), win::FW_NORMAL, C_MUTED, 0);
     out.slider_prox = paint_slider(c, v, out, cx0 + p(16), c3y + p(62), w - p(32),
         "靠近触发距离", v.work.hover_expand_px, config::PROX_MIN, config::PROX_MAX, Act::SliderProx);

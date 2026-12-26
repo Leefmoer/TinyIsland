@@ -1,11 +1,11 @@
 {
-  "version": "0.2.0",
-  "notes": "新增自动更新：每次启动静默检查新版本，后台下载并校验 SHA-256，完成后托盘提示「已更新，重启生效」。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.2.0/TinyIsland.exe",
+  "version": "0.2.1",
+  "notes": "修复收起后鼠标靠近触发展开范围偏大的问题：触发范围现在严格按顶部细条（胶囊）边缘计算，设为 0 时只有贴到细条上才会展开。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.2.1/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.2.0/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.2.0/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.2.1/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.2.1/TinyIsland.exe"
   ],
-  "sha256": "970570410c051ae6a42e2afe37d4c26a12eaada04a79f33be5069bd1d0ac9f9c",
+  "sha256": "d6205b18620b181d88f5ec30054631f514552df1f8fbd624d0000b9d4d5a8dc4",
   "size": 798208
 }

@@ -338,6 +338,33 @@ unsafe fn cursor_over_island(hwnd: HWND) -> bool {
     cursor_within(hwnd, 0)
 }
 
+/// Visible collapsed capsule in window-client coordinates: (x0, y0, x1, y1).
+/// The window itself is 420x28 so the bar stays easy to hit, but the drawn
+/// capsule is only `pad..w-pad` wide and `line_h` tall.
+fn collapsed_capsule_client(w: i32, sc: f32) -> (i32, i32, i32, i32) {
+    let pad = ui::scale_px(24, sc);
+    let line_h = ui::scale_px(3, sc).max(2);
+    (pad, 0, (w - pad).max(pad + 1), line_h)
+}
+
+/// Whether a collapsed-window client point lies inside the visible capsule
+/// grown by `margin_px` (logical px, scaled by DPI). `0` means only the drawn
+/// capsule itself counts, never the transparent padding of the window.
+fn point_in_collapsed_zone(x: i32, y: i32, w: i32, sc: f32, margin_px: i32) -> bool {
+    let (x0, y0, x1, y1) = collapsed_capsule_client(w, sc);
+    let m = ui::scale_px(margin_px.max(0), sc);
+    x >= x0 - m && x < x1 + m && y >= y0 - m && y < y1 + m
+}
+
+/// Same as `point_in_collapsed_zone`, but in screen coordinates for a window.
+unsafe fn cursor_in_collapsed_zone(hwnd: HWND, margin_px: i32, sc: f32) -> bool {
+    let mut pt = win::POINT::default();
+    if win::GetCursorPos(&mut pt) == 0 { return false; }
+    let mut r = win::RECT::default();
+    if win::GetWindowRect(hwnd, &mut r) == 0 { return false; }
+    point_in_collapsed_zone(pt.x - r.left, pt.y - r.top, r.right - r.left, sc, margin_px)
+}
+
 /// Low-level keyboard hook callback. The island is a no-activate tool window,
 /// so it normally never owns keyboard focus and Ctrl+V would go to whatever
 /// window is underneath. While the notes tab is open and the pointer is over
@@ -1862,6 +1889,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 track_leave(app);
             }
             if !app.expanded {
+                // Only the visible capsule (plus the configured proximity margin)
+                // expands the island. The transparent rest of the 420x28 window
+                // must not turn a margin of 0 into a ~25px trigger zone.
+                let w = ui::scale_px(COLLAPSED_W, app.scale);
+                if !point_in_collapsed_zone(x, y, w, app.scale, app.cfg.hover_expand_px) {
+                    return 0;
+                }
                 app.expanded = true;
                 win::KillTimer(hwnd, TIMER_COLLAPSE);
                 redraw(app);
@@ -2235,8 +2269,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     {
                         return 0;
                     }
-                    let margin = ui::scale_px(app.cfg.hover_expand_px.max(0), app.scale);
-                    if cursor_within(hwnd, margin) {
+                    let margin = app.cfg.hover_expand_px.max(0);
+                    if cursor_in_collapsed_zone(hwnd, margin, app.scale) {
                         if app.prox_armed {
                             app.prox_armed = false;
                             app.expanded = true;
@@ -2482,6 +2516,28 @@ mod tests {
         assert!(!point_within_margin(760, 40, l, t, r, b, 12));
         // Negative margins are clamped to 0.
         assert!(!point_within_margin(740, 10, l, t, r, b, -50));
+    }
+
+    #[test]
+    fn collapsed_zone_matches_drawn_capsule() {
+        // 420x28 window at scale 1: capsule is x 24..396, y 0..3.
+        let w = 420;
+        let sc = 1.0;
+        assert!(point_in_collapsed_zone(24, 0, w, sc, 0));
+        assert!(point_in_collapsed_zone(395, 2, w, sc, 0));
+        assert!(!point_in_collapsed_zone(396, 2, w, sc, 0));
+        assert!(!point_in_collapsed_zone(10, 1, w, sc, 0));
+        assert!(!point_in_collapsed_zone(100, 3, w, sc, 0));
+        assert!(!point_in_collapsed_zone(100, 20, w, sc, 0));
+        // Margin 60 grows the capsule 60px in each direction only.
+        assert!(point_in_collapsed_zone(20, 60, w, sc, 60));
+        assert!(!point_in_collapsed_zone(20, 63, w, sc, 60));
+        assert!(point_in_collapsed_zone(10, 1, w, sc, 60));
+        assert!(!point_in_collapsed_zone(100, 10, w, sc, 0));
+        // Logical px scale with DPI.
+        assert!(point_in_collapsed_zone(100, 6, 840, 2.0, 3)); // line_h=6 + 6px margin = 12
+        assert!(point_in_collapsed_zone(100, 10, 840, 2.0, 3));
+        assert!(!point_in_collapsed_zone(100, 12, 840, 2.0, 3));
     }
 
     #[test]
