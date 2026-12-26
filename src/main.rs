@@ -44,7 +44,6 @@ const TAB_TODOS: usize = 2;
 const TAB_NOTES: usize = 3;
 const TRAY_ID: UINT = 1;
 const MENU_SHOW: usize = 1;
-const MENU_CONFIG: usize = 2;
 const MENU_REFRESH: usize = 3;
 const MENU_EXIT: usize = 4;
 const MENU_SETTINGS: usize = 5;
@@ -1700,7 +1699,6 @@ unsafe fn show_tray_menu(app: &mut App) {
     let mut items = vec![
         MenuItem::new(MENU_SHOW, label),
         MenuItem::new(MENU_SETTINGS, "设置…").icon(0xE713),
-        MenuItem::new(MENU_CONFIG, "编辑 config.json").icon(0xE70F),
         MenuItem::new(MENU_REFRESH, "刷新图标").icon(0xE72C),
     ];
     if let Some(u) = &app.update_ready {
@@ -1726,12 +1724,6 @@ unsafe fn show_tray_menu(app: &mut App) {
         }
         MENU_SETTINGS => {
             run_action(app_mut(), Action::Settings);
-        }
-        MENU_CONFIG => {
-            if !app.cfg_path.exists() {
-                let _ = std::fs::write(&app.cfg_path, config::DEFAULT_JSON);
-            }
-            open_target(&app.cfg_path.to_string_lossy());
         }
         MENU_REFRESH => {
             app.favicons.sync(&app.cfg);
