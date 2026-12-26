@@ -1,11 +1,11 @@
 {
-  "version": "0.2.2",
-  "notes": "托盘右键菜单移除「编辑 config.json」，界面更简洁，面向普通用户。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.2.2/TinyIsland.exe",
+  "version": "0.2.3",
+  "notes": "修复灵动岛收起时透明区域挡住鼠标的问题：现在胶囊条以外的区域完全穿透，浏览器标签页关闭按钮等可以直接点击。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.2.3/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.2.2/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.2.2/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.2.3/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.2.3/TinyIsland.exe"
   ],
-  "sha256": "60d42e9463dbe7bc0053a65843870b56e73a914fb1d4595a34cfb5354803d046",
+  "sha256": "dfa2c6413e1702381c85a222b59b5d670b4bb87a635766f8956e65fd774bbaf6",
   "size": 798208
 }

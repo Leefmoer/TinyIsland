@@ -1731,11 +1731,16 @@ pub fn draw(hwnd: HWND, input: &RenderInput<'_>) -> Vec<Hit> {
 }
 
 fn draw_collapsed(c: &mut Canvas, look: &Look, sc: f32) {
-    // alpha 1 keeps the whole bar hover-able while staying visually transparent.
-    c.clear(1);
+    // Fully transparent outside the capsule: layered windows pass mouse input
+    // through only where alpha == 0, so the invisible part of the 420x28 window
+    // no longer swallows clicks meant for browser tabs / toolbar buttons below.
+    c.clear(0);
     let w = c.w;
     let line_h = scale_px(3, sc).max(2);
     let pad = scale_px(24, sc);
+    // Invisible 1/255 alpha floor over the capsule strip keeps the whole bar
+    // hoverable between Pixel-theme blocks while staying visually transparent.
+    c.rect(pad, 0, (w - 2 * pad).max(1), line_h.min(c.h), (0, 0, 0), 1);
     if look.theme == Theme::Pixel {
         let bw = scale_px(9, sc).max(5);
         let gap = scale_px(4, sc).max(2);
@@ -2555,6 +2560,32 @@ mod preview_tests {
                 }
             }
             assert!(diff > 40, "{:?} hover should visibly highlight ({} changed pixels)", t, diff);
+        }
+    }
+
+    #[test]
+    fn collapsed_layer_leaves_transparent_area_click_through() {
+        for theme in ["glass", "pixel", "mecha", "wasteland", "anime"] {
+            let cfg = base(theme);
+            let look = Look::of(&cfg);
+            let mut c = Canvas::new(420, 28);
+            draw_collapsed(&mut c, &look, 1.0);
+            let a = |x: i32, y: i32| c.alpha[(y * 420 + x) as usize];
+            // Transparent parts of the collapsed window must have alpha 0,
+            // otherwise they intercept clicks on windows underneath.
+            assert_eq!(a(10, 2), 0, "{theme}: left padding");
+            assert_eq!(a(200, 5), 0, "{theme}: below the thin bar");
+            assert_eq!(a(100, 20), 0, "{theme}: lower transparent area");
+            assert_eq!(a(410, 1), 0, "{theme}: right padding");
+            // The visible capsule strip stays hoverable/clickable, even in the
+            // gaps between Pixel-theme blocks (alpha-1 floor).
+            assert!(a(100, 0) > 0, "{theme}: capsule row 0");
+            assert!(a(200, 2) > 0, "{theme}: capsule row 2");
+            assert!(a(300, 1) > 0, "{theme}: capsule row 1");
+            if theme == "pixel" {
+                // gap between blocks (block 9px + gap 4px starting at pad 24)
+                assert!(a(24 + 9 + 2, 1) > 0, "pixel gap should keep the invisible floor");
+            }
         }
     }
 
