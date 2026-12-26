@@ -1,0 +1,4 @@
+# Embed the app icon resource object (prebuilt with windres, GNU toolchain).
+# MSVC builds ignore this block and simply keep the default exe icon.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=assets/app.res.o"]
