@@ -1,11 +1,11 @@
 {
-  "version": "0.3.1",
-  "notes": "首次启动（目录中没有 config.json）时，屏幕右下角弹出提示「首次启动，灵动岛位于屏幕上方中间」，几秒后自动消失，点卡片或 × 可关闭。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.1/TinyIsland.exe",
+  "version": "0.3.2",
+  "notes": "设置新增「便签」页与「任意标签粘贴到便签」开关（默认关闭）：开启后灵动岛展开时不管在哪个标签，鼠标停在岛上按 Ctrl+V 都会把剪贴板内容存为便签并自动跳到便签页；点击齿轮也会进入对应的设置页。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.2/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.1/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.1/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.2/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.2/TinyIsland.exe"
   ],
-  "sha256": "adbd86dc42c8a0a57ffd1beba73829869334fa115a06368b90b56300eacbd407",
-  "size": 822784
+  "sha256": "4915b8a7df99451a9b64cb36ec1afb79781a8ab035e2d989edc7c5ed0c3c481c",
+  "size": 825344
 }

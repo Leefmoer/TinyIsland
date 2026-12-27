@@ -374,6 +374,12 @@ unsafe fn cursor_in_collapsed_zone(hwnd: HWND, margin_px: i32, sc: f32) -> bool 
     point_in_collapsed_zone(pt.x - r.left, pt.y - r.top, r.right - r.left, sc, margin_px)
 }
 
+/// Whether Ctrl+V over the island should paste into 便签 right now: always on
+/// the 便签 tab, and on any tab while 「任意标签粘贴到便签」 is enabled.
+fn paste_anywhere(expanded: bool, main_tab: usize, paste_note_any_tab: bool) -> bool {
+    expanded && (main_tab == TAB_NOTES || paste_note_any_tab)
+}
+
 /// Low-level keyboard hook callback. The island is a no-activate tool window,
 /// so it normally never owns keyboard focus and Ctrl+V would go to whatever
 /// window is underneath. While the notes tab is open and the pointer is over
@@ -387,7 +393,10 @@ unsafe extern "system" fn notes_kbd_hook(code: i32, wparam: WPARAM, lparam: LPAR
         if kb.vkCode == win::VK_V as u32 {
             let ctrl = win::GetAsyncKeyState(win::VK_CONTROL) as u16 & 0x8000 != 0;
             let app = app_mut();
-            if ctrl && app.expanded && app.main_tab == TAB_NOTES && cursor_over_island(app.hwnd)
+            // On the 便签 tab Ctrl+V always pastes; on other tabs only when
+            // 「任意标签粘贴到便签」 is enabled.
+            if ctrl && paste_anywhere(app.expanded, app.main_tab, app.cfg.paste_note_any_tab)
+                && cursor_over_island(app.hwnd)
                 && win::IsWindowVisible(app.hwnd) != 0
             {
                 win::PostMessageW(app.hwnd, win::WM_APP_PASTE, 0, 0);
@@ -400,7 +409,8 @@ unsafe extern "system" fn notes_kbd_hook(code: i32, wparam: WPARAM, lparam: LPAR
 
 /// Install/uninstall the Ctrl+V hook so it only exists while it can be useful.
 unsafe fn update_notes_hook(app: &App) {
-    let want = app.expanded && app.main_tab == TAB_NOTES && !app.fullscreen_hidden
+    let want = paste_anywhere(app.expanded, app.main_tab, app.cfg.paste_note_any_tab)
+        && !app.fullscreen_hidden
         && win::IsWindowVisible(app.hwnd) != 0;
     if want && KBD_HOOK == 0 {
         KBD_HOOK = win::SetWindowsHookExW(
@@ -2008,7 +2018,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         win::WM_KEYDOWN => {
-            if app.expanded && app.main_tab == TAB_NOTES && wparam == win::VK_V as usize {
+            if paste_anywhere(app.expanded, app.main_tab, app.cfg.paste_note_any_tab)
+                && wparam == win::VK_V as usize
+            {
                 let ctrl = win::GetKeyState(win::VK_CONTROL) as u16 & 0x8000 != 0;
                 if ctrl {
                     paste_clipboard(app);
@@ -2018,7 +2030,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             win::DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         win::WM_APP_PASTE => {
-            if app.expanded && app.main_tab == TAB_NOTES {
+            if paste_anywhere(app.expanded, app.main_tab, app.cfg.paste_note_any_tab) {
                 config::log::append("ctrl+v paste via keyboard hook");
                 paste_clipboard(app);
             }
@@ -2667,12 +2679,12 @@ fn main() {
 }
 
 /// 设置窗口起始页：按灵动岛当前页签跳到对应的设置页。
-/// 便签暂时没有独立设置页，点齿轮直接进「常规」。
 fn settings_start_page(main_tab: usize) -> usize {
     match main_tab {
         TAB_SITES => settings::PAGE_SITES,
         TAB_ICONS => settings::PAGE_ICONS,
         TAB_TODOS => settings::PAGE_TODOS,
+        TAB_NOTES => settings::PAGE_NOTES,
         _ => settings::PAGE_GENERAL,
     }
 }
@@ -2736,11 +2748,25 @@ mod tests {
     }
 
     #[test]
+    fn paste_shortcut_covers_any_tab_only_when_enabled() {
+        for tab in [TAB_SITES, TAB_ICONS, TAB_TODOS, TAB_NOTES] {
+            assert!(paste_anywhere(true, tab, true), "enabled: any expanded tab pastes");
+            assert!(!paste_anywhere(false, tab, true), "collapsed island never hijacks Ctrl+V");
+        }
+        assert!(paste_anywhere(true, TAB_NOTES, false), "便签 tab pastes even when the switch is off");
+        for tab in [TAB_SITES, TAB_ICONS, TAB_TODOS] {
+            assert!(!paste_anywhere(true, tab, false), "switch off keeps the old notes-tab-only behavior");
+        }
+        // Default config keeps the switch off.
+        assert!(!Config::default().paste_note_any_tab);
+    }
+
+    #[test]
     fn settings_gear_lands_on_matching_page() {
         assert_eq!(settings_start_page(TAB_SITES), settings::PAGE_SITES);
         assert_eq!(settings_start_page(TAB_ICONS), settings::PAGE_ICONS);
         assert_eq!(settings_start_page(TAB_TODOS), settings::PAGE_TODOS);
-        assert_eq!(settings_start_page(TAB_NOTES), settings::PAGE_GENERAL);
+        assert_eq!(settings_start_page(TAB_NOTES), settings::PAGE_NOTES);
         // distinct pages, so each tab opens its own settings section
         assert_ne!(settings_start_page(TAB_SITES), settings_start_page(TAB_ICONS));
         assert_ne!(settings_start_page(TAB_TODOS), settings_start_page(TAB_NOTES));

@@ -154,6 +154,8 @@ pub struct Config {
     pub show_icons: bool,
     pub show_todos: bool,
     pub show_notes: bool,
+    /// Ctrl+V on any tab of the expanded island pastes into 便签 and jumps there.
+    pub paste_note_any_tab: bool,
 }
 
 impl Config {
@@ -203,7 +205,8 @@ pub const DEFAULT_JSON: &str = r#"{
   "show_sites": true,
   "show_icons": true,
   "show_todos": true,
-  "show_notes": true
+  "show_notes": true,
+  "paste_note_any_tab": false
 }
 "#;
 
@@ -855,6 +858,7 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
     if !(show_sites || show_icons || show_todos || show_notes) {
         show_sites = true; // never leave the island with zero feature tabs
     }
+    let paste_note_any_tab = root.get("paste_note_any_tab").and_then(|v| v.as_bool()).unwrap_or(false);
     let mut notes = Vec::new();
     if let Some(arr) = root.get("notes").and_then(|v| v.as_arr()) {
         for item in arr {
@@ -875,7 +879,7 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
         collapse_delay_ms, hover_expand_px, island_width, island_height, theme, show_all_tab,
         hover_switch_tab, autostart, todo_remind_sound, todo_sound, todo_toast_secs,
         todo_default_remind_min, todo_global_at_due, icon_cols, cut_on_drop, notes, todos,
-        show_sites, show_icons, show_todos, show_notes,
+        show_sites, show_icons, show_todos, show_notes, paste_note_any_tab,
     })
 }
 
@@ -951,7 +955,7 @@ pub fn to_json(cfg: &Config) -> String {
         out.push_str(&jstr(t));
     }
     out.push_str(&format!(
-        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {}\n}}\n",
+        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {},\n  \"paste_note_any_tab\": {}\n}}\n",
         if cfg.site_show_all_tab { "true" } else { "false" },
         cfg.cols(), cfg.rows(), cfg.collapse_delay_ms, cfg.hover_expand_px,
         cfg.width(), cfg.height(), jstr(&cfg.theme),
@@ -967,7 +971,8 @@ pub fn to_json(cfg: &Config) -> String {
         if cfg.show_sites { "true" } else { "false" },
         if cfg.show_icons { "true" } else { "false" },
         if cfg.show_todos { "true" } else { "false" },
-        if cfg.show_notes { "true" } else { "false" }));
+        if cfg.show_notes { "true" } else { "false" },
+        if cfg.paste_note_any_tab { "true" } else { "false" }));
     out
 }
 
@@ -1025,6 +1030,7 @@ mod tests {
         assert_eq!(c.toast_ms(), TOAST_SECS_DEFAULT * 1000);
         assert_eq!(c.todo_default_remind_min, 0);
         assert!(!c.todo_global_at_due, "全局到时间提醒默认关闭");
+        assert!(!c.paste_note_any_tab, "任意标签粘贴到便签默认关闭");
     }
     #[test]
     fn roundtrip() {
@@ -1066,6 +1072,7 @@ mod tests {
         });
         c.show_todos = false;
         c.show_notes = false;
+        c.paste_note_any_tab = true;
         let s = to_json(&c);
         let c2 = parse_config(&s).unwrap();
         assert_eq!(c2.websites[0].name, c.websites[0].name);
@@ -1102,6 +1109,7 @@ mod tests {
         assert!(c2.todos[0].notified);
         assert!(c2.show_sites && c2.show_icons);
         assert!(!c2.show_todos && !c2.show_notes);
+        assert!(c2.paste_note_any_tab, "paste_note_any_tab should round-trip");
         assert_eq!(c2.visible_tabs(), vec![0, 1]);
     }
     #[test]
@@ -1123,6 +1131,7 @@ mod tests {
         assert_eq!(c.toast_secs(), TOAST_SECS_DEFAULT);
         assert_eq!(c.todo_default_remind_min, 0, "旧配置默认不自动加提醒");
         assert!(!c.todo_global_at_due, "旧配置未写 todo_global_at_due 时默认关闭全局到时间提醒");
+        assert!(!c.paste_note_any_tab, "旧配置未写 paste_note_any_tab 时默认关闭任意标签粘贴");
         // Unknown sound ids fall back to the default; out-of-range values clamp.
         let bad_sound = r#"{ "websites": [], "tabs": [], "moved": [], "todo_sound": "nope", "todo_toast_secs": 999, "todo_default_remind_min": 999999 }"#;
         let bs = parse_config(bad_sound).unwrap();

@@ -66,6 +66,8 @@ enum Act {
     DefaultRemind(u32),
     /// Global "到时间提醒": every dated pending todo reminds at due time.
     GlobalAtDue(bool),
+    /// Ctrl+V on any expanded tab pastes into 便签 and jumps there.
+    PasteNoteAnyTab(bool),
     ResetSize,
     Save,
     Cancel,
@@ -234,7 +236,8 @@ pub const PAGE_LOOK: usize = 1;
 pub const PAGE_SITES: usize = 2;
 pub const PAGE_ICONS: usize = 3;
 pub const PAGE_TODOS: usize = 4;
-pub const PAGE_COUNT: usize = 5;
+pub const PAGE_NOTES: usize = 5;
+pub const PAGE_COUNT: usize = 6;
 
 /// Layout base (logical px at k = 1). The whole window is scaled by
 /// `k = min(cw / BASE_W, ch / BASE_H)` so every page fits without scrolling.
@@ -247,8 +250,9 @@ const NAV: [(&str, u32); PAGE_COUNT] = [
     ("网站直达", 0xE774),
     ("桌面图标", 0xE71D),
     ("待办", 0xE73E),
+    ("便签", 0xE70F),
 ];
-const PAGE_TITLES: [&str; PAGE_COUNT] = ["常规", "外观", "网站直达", "桌面图标", "待办"];
+const PAGE_TITLES: [&str; PAGE_COUNT] = ["常规", "外观", "网站直达", "桌面图标", "待办", "便签"];
 
 #[inline(never)]
 fn draw_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: i32) {
@@ -359,6 +363,7 @@ fn paint(cw: i32, ch: i32, v: &View) -> (Canvas, Out) {
         PAGE_SITES => paint_sites(&mut c, v, &mut out, cx0, cx1, p(62)),
         PAGE_ICONS => paint_icons(&mut c, v, &mut out, cx0, cx1, p(62)),
         PAGE_TODOS => paint_todos(&mut c, v, &mut out, cx0, cx1, p(62)),
+        PAGE_NOTES => paint_notes(&mut c, v, &mut out, cx0, cx1, p(62)),
         _ => paint_general(&mut c, v, &mut out, cx0, cx1, p(62)),
     }
 
@@ -777,6 +782,39 @@ fn paint_icons(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: 
 }
 
 #[inline(never)]
+fn paint_notes(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: i32) {
+    let k = v.k;
+    let p = move |x: i32| -> i32 { (x as f32 * k).round() as i32 };
+    let fs = move |x: i32| -> i32 { ((x as f32 * k).round() as i32).max(9) };
+    let w = cx1 - cx0;
+    let tx = cx0 + p(62);
+    let ir = cx1 - p(16);
+
+    // ---- 任意标签粘贴到便签 ----
+    let c0y = y0;
+    let c0h = p(64);
+    draw_card(c, cx0, c0y, w, c0h, p(14));
+    card_icon(c, cx0 + p(34), c0y + c0h / 2, p(17), 0xE77F);
+    c.text(tx, c0y + p(12), "任意标签粘贴到便签", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c0y + p(33), "开启后，展开的灵动岛在任意标签按 Ctrl+V，都会存为便签并跳转",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+    seg_pair(c, v, out, ir, c0y + c0h / 2, k,
+        ("开启", Act::PasteNoteAnyTab(true), v.work.paste_note_any_tab),
+        ("关闭", Act::PasteNoteAnyTab(false), !v.work.paste_note_any_tab));
+
+    // ---- 便签页内粘贴提示 ----
+    let c1y = c0y + c0h + p(10);
+    let c1h = p(86);
+    draw_card(c, cx0, c1y, w, c1h, p(14));
+    card_icon(c, cx0 + p(34), c1y + p(36), p(17), 0xE70F);
+    c.text(tx, c1y + p(13), "便签页内粘贴", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c1y + p(35), "在便签页始终支持 Ctrl+V（鼠标需停在灵动岛上），可粘贴文字或截图",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+    c.text(tx, c1y + p(56), "右键便签可复制、重命名或删除；粘贴后的内容会保存在 exe 同目录的 notes 文件夹",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+}
+
+#[inline(never)]
 fn paint_todos(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: i32) {
     let k = v.k;
     let p = move |x: i32| -> i32 { (x as f32 * k).round() as i32 };
@@ -1099,6 +1137,11 @@ unsafe fn exec(st: &mut State, act: Act) {
         }
         Act::GlobalAtDue(on) => {
             st.work.todo_global_at_due = on;
+            invalidate(st);
+        }
+        Act::PasteNoteAnyTab(on) => {
+            st.work.paste_note_any_tab = on;
+            preview_changed(st);
             invalidate(st);
         }
         Act::SliderToast => {}
@@ -2014,6 +2057,7 @@ mod preview_tests {
             let has_default_remind = count(&|a| matches!(a, Act::DefaultRemind(_)));
             let has_global_at_due = count(&|a| matches!(a, Act::GlobalAtDue(_)));
             let has_toast_slider = count(&|a| matches!(a, Act::SliderToast));
+            let has_paste_any = count(&|a| matches!(a, Act::PasteNoteAnyTab(_)));
             let field_ids: Vec<usize> = out.fields.iter().map(|f| f.0).collect();
             let todo_only = has_sound + has_sound_pick + has_default_remind + has_toast_slider
                 + has_global_at_due;
@@ -2027,7 +2071,7 @@ mod preview_tests {
                     assert_eq!(has_prox, 1, "常规页应有「靠近触发展开」滑块");
                     assert_eq!(field_ids, vec![F_DELAY]);
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
-                        && has_themes == 0 && has_rows == 0 && todo_only == 0);
+                        && has_themes == 0 && has_rows == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_LOOK => {
                     assert_eq!(has_themes, 5, "外观页应有 5 套主题");
@@ -2036,14 +2080,14 @@ mod preview_tests {
                     assert_eq!(has_reset, 1);
                     assert!(field_ids.is_empty());
                     assert!(has_all == 0 && has_site_all == 0 && has_features == 0 && has_hover == 0
-                        && has_autostart == 0 && todo_only == 0);
+                        && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_SITES => {
                     assert_eq!(has_site_all, 2, "网站直达页应有「显示全部标签页」开关");
                     assert_eq!(has_rows, 7, "网格布局应有 3 档行 × 4 档列");
                     assert_eq!(field_ids, vec![F_SITE_NAME, F_SITE_URL, F_SITE_ICON]);
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_hover == 0
-                        && has_autostart == 0 && todo_only == 0);
+                        && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_ICONS => {
                     assert_eq!(has_all, 2, "桌面图标页应有「显示全部标签页」开关");
@@ -2051,7 +2095,7 @@ mod preview_tests {
                     assert_eq!(has_cut, 2, "桌面图标页应有拖入收纳 开启/关闭 两档");
                     assert!(field_ids.is_empty(), "桌面图标页不该再有输入框");
                     assert!(has_site_all == 0 && has_features == 0 && has_hover == 0
-                        && has_autostart == 0 && todo_only == 0);
+                        && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_TODOS => {
                     assert_eq!(has_sound, 2, "待办页应有「弹窗提醒响铃」开关");
@@ -2063,7 +2107,14 @@ mod preview_tests {
                     assert!(field_ids.is_empty(), "待办页应为纯选项，不含输入框");
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
                         && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_autostart == 0
-                        && has_features == 0);
+                        && has_features == 0 && has_paste_any == 0);
+                }
+                PAGE_NOTES => {
+                    assert_eq!(has_paste_any, 2, "便签页应有「任意标签粘贴到便签」开启/关闭两档");
+                    assert_eq!(field_ids, vec![], "便签页应为纯选项，不含输入框");
+                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
+                        && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_autostart == 0
+                        && has_features == 0 && todo_only == 0);
                 }
                 _ => unreachable!(),
             }
