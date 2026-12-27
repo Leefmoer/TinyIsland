@@ -83,6 +83,13 @@ pub fn play_sound(id: &str) {
     }
 }
 
+/// What a toast card is about: a to-do reminder or the one-off first-run hint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertKind {
+    Todo,
+    Welcome,
+}
+
 #[derive(Clone, Debug)]
 pub struct Alert {
     pub text: String,
@@ -90,6 +97,21 @@ pub struct Alert {
     pub advance_min: u32,
     /// Remind right at the due time (when `advance_min == 0`).
     pub at_due: bool,
+    pub kind: AlertKind,
+}
+
+/// Text shown in the bottom-right hint on the very first launch (no config yet).
+pub const WELCOME_TEXT: &str = "首次启动，灵动岛位于屏幕上方中间";
+
+/// One-off first-run hint toast (no sound, clicking it only dismisses it).
+pub fn welcome_alert() -> Alert {
+    Alert {
+        text: WELCOME_TEXT.to_string(),
+        due: 0,
+        advance_min: 0,
+        at_due: false,
+        kind: AlertKind::Welcome,
+    }
 }
 
 /// Should a pending todo pop its reminder now?
@@ -191,20 +213,26 @@ fn draw_toast(c: &mut Canvas, look: &Look, sc: f32, alert: &Alert, now: i64, hot
     let pw = s(PANEL_W, sc);
     let ph = s(PANEL_H, sc);
     menu::draw_panel_bg(c, look, m, m, pw, ph, sc);
+    let welcome = alert.kind == AlertKind::Welcome;
 
-    // Accent stopwatch badge on the left.
+    // Accent badge on the left: stopwatch for reminders, info glyph for the welcome hint.
     let badge = s(38, sc);
     let bx = m + s(14, sc);
     let by = m + (ph - badge) / 2;
     let br = badge / 2;
     c.rr_a(bx, by, badge, badge, br, look.accent_bg, 1.0);
-    c.glyph(bx + br, by + br + 1, 0xE916, s(17, sc).max(10), look.accent);
+    let glyph = if welcome { 0xE946 } else { 0xE916 };
+    c.glyph(bx + br, by + br + 1, glyph, s(if welcome { 18 } else { 17 }, sc).max(10), look.accent);
 
     let tx = bx + badge + s(12, sc);
     let tr = m + pw - s(14, sc);
 
     // Line 1: small accent header.
-    let top = format!("待办提醒 · {}", offset_label(alert.at_due, alert.advance_min));
+    let top = if welcome {
+        "欢迎使用 TinyIsland".to_string()
+    } else {
+        format!("待办提醒 · {}", offset_label(alert.at_due, alert.advance_min))
+    };
     let top_max = (m + pw - s(34, sc) - tx).max(s(40, sc));
     let top = c.ellipsis(&top, s(11, sc), win::FW_SEMIBOLD, top_max);
     c.text_cy(tx, m + s(23, sc), &top, s(11, sc), win::FW_SEMIBOLD, look.accent, 0);
@@ -213,14 +241,20 @@ fn draw_toast(c: &mut Canvas, look: &Look, sc: f32, alert: &Alert, now: i64, hot
     let title = c.ellipsis(&alert.text, s(14, sc), win::FW_SEMIBOLD, (tr - tx).max(s(40, sc)));
     c.text_cy(tx, m + s(47, sc), &title, s(14, sc), win::FW_SEMIBOLD, look.text, 0);
 
-    // Line 3: due time (red when overdue) + click hint.
-    let (due_txt, overdue) = todo::format_due(alert.due, now, false);
-    if !due_txt.is_empty() {
-        let col = if overdue { (248, 113, 113) } else { look.sub };
-        let due = c.ellipsis(&due_txt, s(11, sc), win::FW_NORMAL, (tr - tx - s(86, sc)).max(s(40, sc)));
-        c.text_cy(tx, m + s(72, sc), &due, s(11, sc), win::FW_NORMAL, col, 0);
+    if welcome {
+        // Line 3: short usage hint instead of a due time.
+        let hint = c.ellipsis("鼠标移上去展开 · 右键或托盘图标打开设置", s(11, sc), win::FW_NORMAL, (tr - tx).max(s(40, sc)));
+        c.text_cy(tx, m + s(72, sc), &hint, s(11, sc), win::FW_NORMAL, look.sub, 0);
+    } else {
+        // Line 3: due time (red when overdue) + click hint.
+        let (due_txt, overdue) = todo::format_due(alert.due, now, false);
+        if !due_txt.is_empty() {
+            let col = if overdue { (248, 113, 113) } else { look.sub };
+            let due = c.ellipsis(&due_txt, s(11, sc), win::FW_NORMAL, (tr - tx - s(86, sc)).max(s(40, sc)));
+            c.text_cy(tx, m + s(72, sc), &due, s(11, sc), win::FW_NORMAL, col, 0);
+        }
+        c.text_cy(tr, m + s(72, sc), "点击查看待办", s(10, sc), win::FW_NORMAL, look.accent, 2);
     }
-    c.text_cy(tr, m + s(72, sc), "点击查看待办", s(10, sc), win::FW_NORMAL, look.accent, 2);
 
     // Close × top-right.
     let cx = m + pw - s(19, sc);
@@ -358,8 +392,12 @@ unsafe extern "system" fn toast_wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, l
             match hit_test(x, y, cw, ch, st.sc) {
                 Hit::Close => dismiss_current(st),
                 Hit::Card => {
+                    let welcome = st.current.as_ref().map(|a| a.kind == AlertKind::Welcome).unwrap_or(false);
                     dismiss_current(st);
-                    crate::on_todo_toast_clicked();
+                    // The first-run hint has nothing to open; reminder cards jump to 待办.
+                    if !welcome {
+                        crate::on_todo_toast_clicked();
+                    }
                 }
                 Hit::Outside => {}
             }
@@ -540,7 +578,7 @@ mod tests {
 
     #[test]
     fn render_previews() {
-        let alert = Alert { text: "提交周报并发送给产品团队".into(), due: 1_800_000_000_000, advance_min: 15, at_due: false };
+        let alert = Alert { text: "提交周报并发送给产品团队".into(), due: 1_800_000_000_000, advance_min: 15, at_due: false, kind: AlertKind::Todo };
         let now = alert.due - 15 * 60_000;
         for theme in [Theme::Glass, Theme::Anime] {
             let sc = 1.0f32;
@@ -566,5 +604,27 @@ mod tests {
         let path = format!("{}/toast_AtDue.bmp", std::env::temp_dir().display());
         c.save_bmp(&path);
         println!("saved {}", path);
+        // First-run welcome hint variant.
+        let welcome = welcome_alert();
+        let (cw, ch) = window_size(sc);
+        let mut c = Canvas::new(cw, ch);
+        c.clear(0);
+        draw_toast(&mut c, &Theme::Glass.look(), sc, &welcome, 0, false);
+        c.flatten_over((58, 62, 70));
+        let path = format!("{}/toast_Welcome.bmp", std::env::temp_dir().display());
+        c.save_bmp(&path);
+        println!("saved {}", path);
+    }
+
+    #[test]
+    fn welcome_alert_is_a_plain_hint() {
+        let a = welcome_alert();
+        assert_eq!(a.kind, AlertKind::Welcome);
+        assert_eq!(a.text, "首次启动，灵动岛位于屏幕上方中间");
+        assert!(a.text.contains("上方中间"));
+        assert_eq!(a.due, 0, "welcome hint is not tied to a due time");
+        assert!(!a.at_due);
+        // It must never be mistaken for a due reminder by the polling logic.
+        assert!(!should_fire(a.due, a.advance_min, a.at_due, false, false, todo::now_ms()));
     }
 }

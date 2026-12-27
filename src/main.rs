@@ -1205,6 +1205,7 @@ unsafe fn check_reminders(app: &mut App) {
                 due: t.due,
                 advance_min: t.remind_before_min,
                 at_due,
+                kind: remind::AlertKind::Todo,
             });
         }
     }
@@ -2536,6 +2537,8 @@ fn main() {
         let scale = (dpi as f32 / 96.0).clamp(1.0, 2.5);
 
         let cfg_path = config_path();
+        // No config.json yet = very first launch on this machine (fresh install).
+        let first_run = !cfg_path.exists();
         let cfg = Config::load_or_create(&cfg_path);
         // Keep the "start with Windows" Run entry in sync with config.json
         // (also refreshes the exe path if the folder was moved).
@@ -2646,6 +2649,10 @@ fn main() {
         win::SetTimer(hwnd, TIMER_REMIND, REMIND_POLL_MS, None);
         // Check for a newer release once per launch (background thread, silent).
         update::start_check(hwnd, TRAY_ID, tray_icon);
+        // Fresh install: point out where the island lives (bottom-right hint, silent).
+        if first_run {
+            remind::push(vec![remind::welcome_alert()], ui::Look::of(&app.cfg), app.scale, app.cfg.toast_ms());
+        }
 
         let mut msg = win::MSG {
             hwnd: 0, message: 0, wParam: 0, lParam: 0, time: 0, pt: win::POINT::default(),
