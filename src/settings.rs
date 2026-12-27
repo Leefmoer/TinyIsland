@@ -54,6 +54,18 @@ enum Act {
     /// Feature tab visibility (0 网站直达, 1 桌面图标, 2 待办, 3 便签): click toggles.
     FeatureTab(usize),
     HoverTab(bool),
+    /// Start TinyIsland with Windows (HKCU Run key).
+    Autostart(bool),
+    /// Play a system sound together with the to-do reminder popup.
+    RemindSound(bool),
+    /// Select the reminder sound (index into `remind::SOUNDS`); also previews it.
+    SoundPick(usize),
+    /// Reminder popup stay time in seconds (slider).
+    SliderToast,
+    /// Default advance reminder minutes for new dated to-dos (0 = off).
+    DefaultRemind(u32),
+    /// Global "到时间提醒": every dated pending todo reminds at due time.
+    GlobalAtDue(bool),
     ResetSize,
     Save,
     Cancel,
@@ -88,6 +100,7 @@ struct State {
     slider_w: (i32, i32),
     slider_h: (i32, i32),
     slider_prox: (i32, i32),
+    slider_toast: (i32, i32),
     drag: Option<Act>,
     cw: i32,
     ch: i32,
@@ -206,6 +219,7 @@ struct Out {
     slider_w: (i32, i32),
     slider_h: (i32, i32),
     slider_prox: (i32, i32),
+    slider_toast: (i32, i32),
 }
 
 impl Out {
@@ -219,7 +233,8 @@ pub const PAGE_GENERAL: usize = 0;
 pub const PAGE_LOOK: usize = 1;
 pub const PAGE_SITES: usize = 2;
 pub const PAGE_ICONS: usize = 3;
-pub const PAGE_COUNT: usize = 4;
+pub const PAGE_TODOS: usize = 4;
+pub const PAGE_COUNT: usize = 5;
 
 /// Layout base (logical px at k = 1). The whole window is scaled by
 /// `k = min(cw / BASE_W, ch / BASE_H)` so every page fits without scrolling.
@@ -231,8 +246,9 @@ const NAV: [(&str, u32); PAGE_COUNT] = [
     ("外观", 0xE790),
     ("网站直达", 0xE774),
     ("桌面图标", 0xE71D),
+    ("待办", 0xE73E),
 ];
-const PAGE_TITLES: [&str; PAGE_COUNT] = ["常规", "外观", "网站直达", "桌面图标"];
+const PAGE_TITLES: [&str; PAGE_COUNT] = ["常规", "外观", "网站直达", "桌面图标", "待办"];
 
 #[inline(never)]
 fn draw_card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: i32) {
@@ -342,6 +358,7 @@ fn paint(cw: i32, ch: i32, v: &View) -> (Canvas, Out) {
         PAGE_LOOK => paint_look(&mut c, v, &mut out, cx0, cx1, p(62)),
         PAGE_SITES => paint_sites(&mut c, v, &mut out, cx0, cx1, p(62)),
         PAGE_ICONS => paint_icons(&mut c, v, &mut out, cx0, cx1, p(62)),
+        PAGE_TODOS => paint_todos(&mut c, v, &mut out, cx0, cx1, p(62)),
         _ => paint_general(&mut c, v, &mut out, cx0, cx1, p(62)),
     }
 
@@ -423,7 +440,7 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
     c.text(tx, c3y + p(35), "缩起时，光标进入灵动岛外围多少像素内自动展开（0 = 只有贴到顶部细条上才展开）",
         fs(11), win::FW_NORMAL, C_MUTED, 0);
     out.slider_prox = paint_slider(c, v, out, cx0 + p(16), c3y + p(62), w - p(32),
-        "靠近触发距离", v.work.hover_expand_px, config::PROX_MIN, config::PROX_MAX, Act::SliderProx);
+        "靠近触发距离", v.work.hover_expand_px, config::PROX_MIN, config::PROX_MAX, "px", Act::SliderProx);
 
     // ---- 自动收回延迟 ----
     let c4y = c3y + c3h + p(10);
@@ -452,6 +469,17 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
         out.hit(px, py, cw, p(30), act);
         px += cw + p(7);
     }
+
+    // ---- 开机自启动 ----
+    let c5y = c4y + c4h + p(10);
+    let c5h = p(64);
+    draw_card(c, cx0, c5y, w, c5h, p(14));
+    card_icon(c, cx0 + p(34), c5y + c5h / 2, p(17), 0xE7E8);
+    c.text(tx, c5y + p(12), "开机自启动", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c5y + p(33), "登录 Windows 后自动启动灵动岛", fs(11), win::FW_NORMAL, C_MUTED, 0);
+    seg_pair(c, v, out, ir, c5y + c5h / 2, k,
+        ("开启", Act::Autostart(true), v.work.autostart),
+        ("关闭", Act::Autostart(false), !v.work.autostart));
 }
 
 #[inline(never)]
@@ -537,9 +565,9 @@ fn paint_look(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: i
     let sx = cx0 + p(16);
     let sw_ = w - p(32);
     out.slider_w = paint_slider(c, v, out, sx, c2y + p(66), sw_, "扩展宽度", v.work.width(),
-        config::ISLAND_W_MIN, config::ISLAND_W_MAX, Act::SliderW);
+        config::ISLAND_W_MIN, config::ISLAND_W_MAX, "px", Act::SliderW);
     out.slider_h = paint_slider(c, v, out, sx, c2y + p(128), sw_, "扩展高度", v.work.height(),
-        config::ISLAND_H_MIN, config::ISLAND_H_MAX, Act::SliderH);
+        config::ISLAND_H_MIN, config::ISLAND_H_MAX, "px", Act::SliderH);
 }
 
 #[inline(never)]
@@ -749,13 +777,116 @@ fn paint_icons(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: 
 }
 
 #[inline(never)]
+fn paint_todos(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: i32) {
+    let k = v.k;
+    let p = move |x: i32| -> i32 { (x as f32 * k).round() as i32 };
+    let fs = move |x: i32| -> i32 { ((x as f32 * k).round() as i32).max(9) };
+    let w = cx1 - cx0;
+    let tx = cx0 + p(62);
+    let ir = cx1 - p(16);
+
+    // ---- 全局到时间提醒 ----
+    let c0y = y0;
+    let c0h = p(64);
+    draw_card(c, cx0, c0y, w, c0h, p(14));
+    card_icon(c, cx0 + p(34), c0y + c0h / 2, p(17), 0xE823);
+    c.text(tx, c0y + p(12), "到时间提醒", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c0y + p(33), "开启后，带时间的待办都会到点提醒；提前提醒仍优先",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+    seg_pair(c, v, out, ir, c0y + c0h / 2, k,
+        ("开启", Act::GlobalAtDue(true), v.work.todo_global_at_due),
+        ("关闭", Act::GlobalAtDue(false), !v.work.todo_global_at_due));
+
+    // ---- 弹窗提醒响铃 ----
+    let c1y = c0y + c0h + p(8);
+    let c1h = p(64);
+    draw_card(c, cx0, c1y, w, c1h, p(14));
+    card_icon(c, cx0 + p(34), c1y + c1h / 2, p(17), 0xEA8F);
+    c.text(tx, c1y + p(12), "弹窗提醒响铃", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c1y + p(33), "待办到点弹出提醒时，同时播放系统提示音", fs(11), win::FW_NORMAL, C_MUTED, 0);
+    seg_pair(c, v, out, ir, c1y + c1h / 2, k,
+        ("开启", Act::RemindSound(true), v.work.todo_remind_sound),
+        ("关闭", Act::RemindSound(false), !v.work.todo_remind_sound));
+
+    // ---- 提醒铃声 ----
+    let c2y = c1y + c1h + p(8);
+    let c2h = p(120);
+    draw_card(c, cx0, c2y, w, c2h, p(14));
+    card_icon(c, cx0 + p(34), c2y + p(34), p(17), 0xE767);
+    c.text(tx, c2y + p(13), "提醒铃声", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    let desc = if v.work.todo_remind_sound {
+        "调用 Windows 系统提示音，点选即可试听"
+    } else {
+        "响铃已关闭；点选铃声仍可试听"
+    };
+    c.text(tx, c2y + p(35), desc, fs(11), win::FW_NORMAL, C_MUTED, 0);
+    {
+        let n = crate::remind::SOUNDS.len() as i32;
+        let gap = p(8);
+        let inner_w = w - p(32);
+        let cw = (inner_w - gap * (n - 1)) / n;
+        let chh = p(38);
+        let cy = c2y + p(68);
+        for (i, snd) in crate::remind::SOUNDS.iter().enumerate() {
+            let act = Act::SoundPick(i);
+            let sel = v.work.todo_sound == snd.id;
+            let bx = cx0 + p(16) + i as i32 * (cw + gap);
+            draw_btn(c, bx, cy, cw, chh, p(9), snd.label, fs(11), Kind::Seg,
+                v.hot.as_ref() == Some(&act), sel, v.press.as_ref() == Some(&act));
+            out.hit(bx, cy, cw, chh, act);
+        }
+    }
+
+    // ---- 弹窗停留时长 ----
+    let c3y = c2y + c2h + p(8);
+    let c3h = p(120);
+    draw_card(c, cx0, c3y, w, c3h, p(14));
+    card_icon(c, cx0 + p(34), c3y + p(34), p(17), 0xE916);
+    c.text(tx, c3y + p(13), "弹窗停留时长", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c3y + p(35), "提醒弹窗在右下角停留多久后自动消失（鼠标停在弹窗上会暂停计时）",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+    out.slider_toast = paint_slider(c, v, out, cx0 + p(16), c3y + p(62), w - p(32),
+        "停留时间", v.work.toast_secs() as i32,
+        config::TOAST_SECS_MIN as i32, config::TOAST_SECS_MAX as i32, "秒", Act::SliderToast);
+
+    // ---- 新待办默认提醒 ----
+    let c4y = c3y + c3h + p(8);
+    let c4h = p(106);
+    draw_card(c, cx0, c4y, w, c4h, p(14));
+    card_icon(c, cx0 + p(34), c4y + p(34), p(17), 0xE787);
+    c.text(tx, c4y + p(13), "新待办默认提醒", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c4y + p(35), "新建带截止时间的待办时自动套用；单条待办仍可在铃铛里单独修改",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+    {
+        let opts: [u32; 5] = [0, 5, 15, 30, 60];
+        let labels = ["不提醒", "5 分钟", "15 分钟", "30 分钟", "1 小时"];
+        let gap = p(8);
+        let inner_w = w - p(32);
+        let cw = (inner_w - gap * 4) / 5;
+        let chh = p(34);
+        let cy = c4y + p(62);
+        let cur = v.work.todo_default_remind_min;
+        for i in 0..5usize {
+            let act = Act::DefaultRemind(opts[i]);
+            let bx = cx0 + p(16) + i as i32 * (cw + gap);
+            draw_btn(c, bx, cy, cw, chh, p(9), labels[i], fs(11), Kind::Seg,
+                v.hot.as_ref() == Some(&act), cur == opts[i], v.press.as_ref() == Some(&act));
+            out.hit(bx, cy, cw, chh, act);
+        }
+    }
+    // Small reminder about where per-task overrides live.
+    c.text(cx0 + p(4), c4y + c4h + p(16), "单条待办的提前量，可在灵动岛「待办」页点任务右侧的铃铛单独设置；响铃使用 Windows 自带系统声音。",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+}
+
+#[inline(never)]
 fn paint_slider(c: &mut Canvas, v: &View, out: &mut Out, x: i32, y: i32, w: i32,
-    label: &str, value: i32, min: i32, max: i32, kind: Act) -> (i32, i32) {
+    label: &str, value: i32, min: i32, max: i32, unit: &str, kind: Act) -> (i32, i32) {
     let k = v.k;
     let p = |x: i32| -> i32 { (x as f32 * k).round() as i32 };
     let fs = |x: i32| -> i32 { ((x as f32 * k).round() as i32).max(9) };
     c.text_cy(x, y + p(8), label, fs(12), win::FW_SEMIBOLD, C_SUB, 0);
-    let val_txt = format!("{} px", value);
+    let val_txt = format!("{} {}", value, unit);
     c.text_cy(x + w, y + p(8), &val_txt, fs(12), win::FW_SEMIBOLD, C_TEXT, 2);
 
     let th = p(6).max(4);
@@ -945,6 +1076,32 @@ unsafe fn exec(st: &mut State, act: Act) {
             preview_changed(st);
             invalidate(st);
         }
+        Act::Autostart(on) => {
+            st.work.autostart = on;
+            invalidate(st);
+        }
+        Act::RemindSound(on) => {
+            st.work.todo_remind_sound = on;
+            invalidate(st);
+        }
+        Act::SoundPick(i) => {
+            if let Some(snd) = crate::remind::SOUNDS.get(i) {
+                st.work.todo_sound = snd.id.to_string();
+                // Preview right away so picking a tone takes a single click.
+                crate::remind::play_sound(snd.id);
+                set_status(st, &format!("已试听：{}", snd.label), true);
+                invalidate(st);
+            }
+        }
+        Act::DefaultRemind(m) => {
+            st.work.todo_default_remind_min = m.min(config::REMIND_MAX_MIN);
+            invalidate(st);
+        }
+        Act::GlobalAtDue(on) => {
+            st.work.todo_global_at_due = on;
+            invalidate(st);
+        }
+        Act::SliderToast => {}
         Act::ResetSize => {
             st.work.island_width = config::ISLAND_W_DEFAULT;
             st.work.island_height = config::ISLAND_H_DEFAULT;
@@ -960,8 +1117,15 @@ unsafe fn exec(st: &mut State, act: Act) {
             st.work.site_cols = st.work.site_cols.clamp(2, 5);
             st.work.island_width = st.work.width();
             st.work.island_height = st.work.height();
+            st.work.todo_toast_secs = st.work.toast_secs();
+            st.work.todo_default_remind_min = st.work.todo_default_remind_min.min(config::REMIND_MAX_MIN);
             if !config::THEMES.contains(&st.work.theme.as_str()) {
                 st.work.theme = "glass".into();
+            }
+            if let Err(e) = crate::autostart::set_enabled(st.work.autostart) {
+                set_status(st, &format!("设置开机自启动失败：{}", e), false);
+                invalidate(st);
+                return;
             }
             st.result = Some(st.work.clone());
             win::DestroyWindow(hwnd);
@@ -982,6 +1146,7 @@ unsafe fn apply_slider(st: &mut State, act: Act, x: i32, force: bool) {
         Act::SliderW => (st.slider_w, config::ISLAND_W_MIN, config::ISLAND_W_MAX, 10),
         Act::SliderH => (st.slider_h, config::ISLAND_H_MIN, config::ISLAND_H_MAX, 2),
         Act::SliderProx => (st.slider_prox, config::PROX_MIN, config::PROX_MAX, 1),
+        Act::SliderToast => (st.slider_toast, config::TOAST_SECS_MIN as i32, config::TOAST_SECS_MAX as i32, 1),
         _ => return,
     };
     let (x0, x1) = geom;
@@ -992,6 +1157,7 @@ unsafe fn apply_slider(st: &mut State, act: Act, x: i32, force: bool) {
     let cur = match act {
         Act::SliderW => st.work.island_width,
         Act::SliderH => st.work.island_height,
+        Act::SliderToast => st.work.todo_toast_secs as i32,
         _ => st.work.hover_expand_px,
     };
     if cur == v && !force { return; }
@@ -999,6 +1165,7 @@ unsafe fn apply_slider(st: &mut State, act: Act, x: i32, force: bool) {
         match act {
             Act::SliderW => st.work.island_width = v,
             Act::SliderH => st.work.island_height = v,
+            Act::SliderToast => st.work.todo_toast_secs = v as u32,
             _ => st.work.hover_expand_px = v,
         }
     }
@@ -1123,7 +1290,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             let x = (lparam & 0xffff) as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as i16 as i32;
             let h = hit_test(&st.hits, x, y);
-            if matches!(h, Some(Act::SliderW) | Some(Act::SliderH) | Some(Act::SliderProx)) {
+            if matches!(h, Some(Act::SliderW) | Some(Act::SliderH) | Some(Act::SliderProx) | Some(Act::SliderToast)) {
                 let act = h.unwrap();
                 st.drag = Some(act.clone());
                 apply_slider(st, act, x, true);
@@ -1249,6 +1416,7 @@ impl State {
         self.slider_w = out.slider_w;
         self.slider_h = out.slider_h;
         self.slider_prox = out.slider_prox;
+        self.slider_toast = out.slider_toast;
 
         // Position / show native EDIT controls inside the drawn field boxes.
         // Hide inputs that do not belong to the current page first.
@@ -1395,6 +1563,7 @@ pub unsafe fn open_settings_at(owner: HWND, cfg: &Config, start_page: usize) -> 
         slider_w: (0, 0),
         slider_h: (0, 0),
         slider_prox: (0, 0),
+        slider_toast: (0, 0),
         drag: None,
         cw,
         ch: rc.bottom - rc.top,
@@ -1829,6 +1998,7 @@ mod preview_tests {
             let navs = count(&|a| matches!(a, Act::Page(_)));
             let has_all = count(&|a| matches!(a, Act::AllTab(_)));
             let has_hover = count(&|a| matches!(a, Act::HoverTab(_)));
+            let has_autostart = count(&|a| matches!(a, Act::Autostart(_)));
             let has_cols = count(&|a| matches!(a, Act::IconCols(_)));
             let has_cut = count(&|a| matches!(a, Act::CutOnDrop(_)));
             let has_site_all = count(&|a| matches!(a, Act::SiteAllTab(_)));
@@ -1839,17 +2009,25 @@ mod preview_tests {
             let has_prox = count(&|a| matches!(a, Act::SliderProx));
             let has_reset = count(&|a| matches!(a, Act::ResetSize));
             let has_rows = count(&|a| matches!(a, Act::Rows(_) | Act::Cols(_)));
+            let has_sound = count(&|a| matches!(a, Act::RemindSound(_)));
+            let has_sound_pick = count(&|a| matches!(a, Act::SoundPick(_)));
+            let has_default_remind = count(&|a| matches!(a, Act::DefaultRemind(_)));
+            let has_global_at_due = count(&|a| matches!(a, Act::GlobalAtDue(_)));
+            let has_toast_slider = count(&|a| matches!(a, Act::SliderToast));
             let field_ids: Vec<usize> = out.fields.iter().map(|f| f.0).collect();
+            let todo_only = has_sound + has_sound_pick + has_default_remind + has_toast_slider
+                + has_global_at_due;
             assert_eq!(navs, PAGE_COUNT, "侧边栏应有 {} 个导航项", PAGE_COUNT);
             match page {
                 PAGE_GENERAL => {
                     assert_eq!(has_features, 4, "常规页应有 4 个功能标签开关");
                     assert_eq!(has_hover, 2, "常规页应有「鼠标悬浮切换标签」开关");
+                    assert_eq!(has_autostart, 2, "常规页应有「开机自启动」开关");
                     assert_eq!(has_presets, 4, "常规页应有 4 个延迟预设");
                     assert_eq!(has_prox, 1, "常规页应有「靠近触发展开」滑块");
                     assert_eq!(field_ids, vec![F_DELAY]);
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
-                        && has_themes == 0 && has_rows == 0);
+                        && has_themes == 0 && has_rows == 0 && todo_only == 0);
                 }
                 PAGE_LOOK => {
                     assert_eq!(has_themes, 5, "外观页应有 5 套主题");
@@ -1857,20 +2035,35 @@ mod preview_tests {
                     assert_eq!(has_prox, 0);
                     assert_eq!(has_reset, 1);
                     assert!(field_ids.is_empty());
-                    assert!(has_all == 0 && has_site_all == 0 && has_features == 0 && has_hover == 0);
+                    assert!(has_all == 0 && has_site_all == 0 && has_features == 0 && has_hover == 0
+                        && has_autostart == 0 && todo_only == 0);
                 }
                 PAGE_SITES => {
                     assert_eq!(has_site_all, 2, "网站直达页应有「显示全部标签页」开关");
                     assert_eq!(has_rows, 7, "网格布局应有 3 档行 × 4 档列");
                     assert_eq!(field_ids, vec![F_SITE_NAME, F_SITE_URL, F_SITE_ICON]);
-                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_hover == 0);
+                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_hover == 0
+                        && has_autostart == 0 && todo_only == 0);
                 }
                 PAGE_ICONS => {
                     assert_eq!(has_all, 2, "桌面图标页应有「显示全部标签页」开关");
                     assert_eq!(has_cols, 3, "桌面图标页应有 6/8/10 列三档密度");
                     assert_eq!(has_cut, 2, "桌面图标页应有拖入收纳 开启/关闭 两档");
                     assert!(field_ids.is_empty(), "桌面图标页不该再有输入框");
-                    assert!(has_site_all == 0 && has_features == 0 && has_hover == 0);
+                    assert!(has_site_all == 0 && has_features == 0 && has_hover == 0
+                        && has_autostart == 0 && todo_only == 0);
+                }
+                PAGE_TODOS => {
+                    assert_eq!(has_sound, 2, "待办页应有「弹窗提醒响铃」开关");
+                    assert_eq!(has_sound_pick, crate::remind::SOUNDS.len(),
+                        "待办页应列出全部可选系统铃声（点选即试听）");
+                    assert_eq!(has_toast_slider, 1, "待办页应有「弹窗停留时长」滑块");
+                    assert_eq!(has_default_remind, 5, "待办页应有 5 档新待办默认提醒");
+                    assert_eq!(has_global_at_due, 2, "待办页应有「到时间提醒」全局开关");
+                    assert!(field_ids.is_empty(), "待办页应为纯选项，不含输入框");
+                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
+                        && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_autostart == 0
+                        && has_features == 0);
                 }
                 _ => unreachable!(),
             }

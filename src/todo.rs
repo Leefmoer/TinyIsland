@@ -116,6 +116,8 @@ pub struct Parsed {
     pub title: String,
     /// Unix ms due time, or 0 when no date/time was recognised.
     pub due: i64,
+    /// "提前N分钟" hint (minutes before due); 0 = no reminder phrase.
+    pub remind_before_min: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -540,11 +542,58 @@ fn cleanup_title(raw: &str, orig: &str, had_date: bool, had_time: bool) -> Strin
     }
 }
 
+/// Find a "提前 N 分钟 / 小时 / 天" (or "提前半小时 / 半天") reminder phrase.
+/// Returns `(start, end, minutes_before_due)`; the span is stripped from the title.
+fn find_reminder(chars: &[char]) -> Option<(usize, usize, u32)> {
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        if starts(chars, i, "提前") {
+            let j = skip_spaces(chars, i + 2);
+            let mut mins: Option<u32> = None;
+            let mut after = j;
+            if starts(chars, j, "半小时") {
+                mins = Some(30);
+                after = j + 3;
+            } else if starts(chars, j, "半天") {
+                mins = Some(12 * 60);
+                after = j + 2;
+            } else if let (Some(num), k) = read_digits(chars, j, 5) {
+                let k2 = skip_spaces(chars, k);
+                if num > 0 {
+                    if starts(chars, k2, "分钟") {
+                        mins = Some(num as u32);
+                        after = k2 + 2;
+                    } else if starts(chars, k2, "小时") || starts(chars, k2, "钟头") {
+                        mins = Some((num * 60) as u32);
+                        after = k2 + 2;
+                    } else if starts(chars, k2, "天") {
+                        mins = Some((num * 1440) as u32);
+                        after = k2 + 1;
+                    }
+                }
+            }
+            if let Some(m) = mins {
+                let m = m.clamp(1, crate::config::REMIND_MAX_MIN);
+                let mut end = skip_spaces(chars, after);
+                if starts(chars, end, "提醒") {
+                    end += 2;
+                }
+                return Some((i, end, m));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Parse one line of user input into `{ title, due }`.
 pub fn parse(text: &str, now_ms: i64) -> Parsed {
     let orig = text.trim();
     let chars: Vec<char> = orig.chars().collect();
     let lower: Vec<char> = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let reminder_hit = find_reminder(&chars);
+    let remind_before_min = reminder_hit.as_ref().map(|r| r.2).unwrap_or(0);
     let date_hit = find_date(&chars, &lower, now_ms);
     let time_hit = find_time(&chars, &lower);
 
@@ -552,6 +601,9 @@ pub fn parse(text: &str, now_ms: i64) -> Parsed {
     let today = days_from_civil(now.year, now.month, now.day);
 
     let mut spans: Vec<(usize, usize)> = Vec::new();
+    if let Some(r) = &reminder_hit {
+        spans.push((r.0, r.1));
+    }
     if let Some(d) = &date_hit {
         spans.push((d.start, d.end));
     }
@@ -573,12 +625,12 @@ pub fn parse(text: &str, now_ms: i64) -> Parsed {
     let title = cleanup_title(&raw, orig, date_hit.is_some(), time_hit.is_some());
 
     if date_hit.is_none() && time_hit.is_none() {
-        return Parsed { title, due: 0 };
+        return Parsed { title, due: 0, remind_before_min };
     }
 
     // Direct relative offsets ("3 天后", "in 2 hours") ignore any time token.
     if let Some(DateHit { kind: DateKind::InMs(ms), .. }) = &date_hit {
-        return Parsed { title, due: now_ms + *ms };
+        return Parsed { title, due: now_ms + *ms, remind_before_min };
     }
 
     let mut base_days: Option<i64> = None;
@@ -638,7 +690,7 @@ pub fn parse(text: &str, now_ms: i64) -> Parsed {
         0
     };
 
-    Parsed { title, due }
+    Parsed { title, due, remind_before_min }
 }
 
 /// Human friendly due label + whether the item is overdue.
@@ -787,7 +839,35 @@ mod tests {
             let p = parse(s, now);
             assert_eq!(p.title, s);
             assert_eq!(p.due, 0);
+            assert_eq!(p.remind_before_min, 0);
         }
+    }
+
+    #[test]
+    fn parses_advance_reminder_phrase_and_strips_it_from_title() {
+        let now = at(2026, 12, 26, 10, 0);
+        let p = parse("明天 9 点开会 提前15分钟", now);
+        assert_eq!(p.title, "开会");
+        assert_eq!(parts(p.due), (2026, 12, 27, 9, 0));
+        assert_eq!(p.remind_before_min, 15);
+
+        let p = parse("提前 30 分钟提醒 周五 18:00 提交周报", now);
+        assert_eq!(p.title, "提交周报");
+        assert_eq!(parts(p.due), (2027, 1, 1, 18, 0));
+        assert_eq!(p.remind_before_min, 30);
+
+        let p = parse("交水费 提前半小时", now);
+        assert_eq!(p.title, "交水费");
+        assert_eq!(p.due, 0);
+        assert_eq!(p.remind_before_min, 30);
+
+        assert_eq!(parse("明天9点 提前1小时 评审", now).remind_before_min, 60);
+        assert_eq!(parse("明天9点 提前2天 续费", now).remind_before_min, 2880);
+        assert_eq!(parse("明天9点 提前 10 分钟提醒 体检", now).title, "体检");
+        assert_eq!(parse("明天9点 提前 10 分钟提醒 体检", now).remind_before_min, 10);
+        // Out-of-range offsets are clamped; invalid/zero offsets are ignored.
+        assert_eq!(parse("明天9点 提前99999分钟 开会", now).remind_before_min, crate::config::REMIND_MAX_MIN);
+        assert_eq!(parse("明天9点 提前0分钟 开会", now).remind_before_min, 0);
     }
 
     #[test]

@@ -52,7 +52,45 @@ pub struct Todo {
     pub due: i64,
     /// Creation time as Unix ms (keeps undated tasks in insertion order).
     pub created: i64,
+    /// Remind this many minutes before `due`; 0 = no advance reminder (default).
+    pub remind_before_min: u32,
+    /// Remind exactly at `due` ("到时间提醒"); only applies when `remind_before_min == 0`.
+    pub remind_at_due: bool,
+    /// Explicitly set to "不提醒" by the user; opts this todo out of the global
+    /// "到时间提醒" setting. Only meaningful when no advance/at-due reminder is set.
+    pub remind_muted: bool,
+    /// Whether the reminder popup has already been shown (reset on edits).
+    pub notified: bool,
 }
+
+impl Todo {
+    /// Whether any reminder is explicitly configured for this todo.
+    pub fn reminder_on(&self) -> bool {
+        self.remind_before_min > 0 || self.remind_at_due
+    }
+
+    /// Whether this todo will actually remind, taking the global "到时间提醒"
+    /// setting into account. An explicit "不提醒" opts out; advance offsets win.
+    pub fn reminder_active(&self, global_at_due: bool) -> bool {
+        self.reminder_on()
+            || (global_at_due && self.remind_before_min == 0 && !self.remind_muted)
+    }
+
+    /// Clear all reminder settings (no reminder, not muted).
+    pub fn clear_reminder(&mut self) {
+        self.remind_before_min = 0;
+        self.remind_at_due = false;
+        self.remind_muted = false;
+    }
+}
+
+/// Upper bound for a todo reminder offset: 7 days before the due time.
+pub const REMIND_MAX_MIN: u32 = 7 * 24 * 60;
+
+/// Reminder popup stay time bounds (seconds).
+pub const TOAST_SECS_MIN: u32 = 3;
+pub const TOAST_SECS_MAX: u32 = 30;
+pub const TOAST_SECS_DEFAULT: u32 = 8;
 
 pub const THEMES: [&str; 5] = ["glass", "pixel", "mecha", "wasteland", "anime"];
 
@@ -90,6 +128,20 @@ pub struct Config {
     pub show_all_tab: bool,
     /// Whether hovering a desktop-icon tab chip switches to that tab.
     pub hover_switch_tab: bool,
+    /// Launch TinyIsland automatically when the user signs in to Windows.
+    pub autostart: bool,
+    /// Play a system sound together with the to-do reminder popup.
+    pub todo_remind_sound: bool,
+    /// Reminder sound id (see `remind::SOUNDS`); unknown ids fall back to the default.
+    pub todo_sound: String,
+    /// How long the reminder popup stays on screen, in seconds (3..=30).
+    pub todo_toast_secs: u32,
+    /// Advance reminder (minutes) applied to new dated to-dos that do not
+    /// carry an explicit "提前N分钟" phrase; 0 = no reminder (default).
+    pub todo_default_remind_min: u32,
+    /// Global "到时间提醒": every pending dated todo reminds at its due time
+    /// even if it has no reminder of its own (advance offsets still win).
+    pub todo_global_at_due: bool,
     /// Desktop-icon grid columns per row (6 / 8 / 10; 3 rows per page).
     pub icon_cols: usize,
     /// Cut desktop files into 收纳/<tab>/ on drop (true) or only reference them.
@@ -136,11 +188,17 @@ pub const DEFAULT_JSON: &str = r#"{
   "theme": "glass",
   "show_all_tab": true,
   "hover_switch_tab": false,
+  "autostart": false,
+  "todo_remind_sound": false,
+  "todo_sound": "notify",
+  "todo_toast_secs": 8,
+  "todo_default_remind_min": 0,
+  "todo_global_at_due": false,
   "icon_cols": 8,
   "cut_on_drop": true,
   "notes": [],
   "todos": [
-    { "id": "demo1", "text": "点这里把待办标记为完成", "done": false, "due": 0, "created": 0 }
+    { "id": "demo1", "text": "点这里把待办标记为完成", "done": false, "due": 0, "created": 0, "remind_before_min": 0, "remind_at_due": false, "remind_muted": false, "notified": false }
   ],
   "show_sites": true,
   "show_icons": true,
@@ -207,6 +265,16 @@ impl Config {
 
     pub fn height(&self) -> i32 {
         self.island_height.clamp(ISLAND_H_MIN, ISLAND_H_MAX)
+    }
+
+    /// Normalized reminder popup stay time in seconds.
+    pub fn toast_secs(&self) -> u32 {
+        self.todo_toast_secs.clamp(TOAST_SECS_MIN, TOAST_SECS_MAX)
+    }
+
+    /// Reminder popup stay time in milliseconds.
+    pub fn toast_ms(&self) -> u32 {
+        self.toast_secs() * 1000
     }
 
     pub fn feature_enabled(&self, i: usize) -> bool {
@@ -745,6 +813,16 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
         .filter(|t| THEMES.contains(t)).unwrap_or("glass").to_string();
     let show_all_tab = root.get("show_all_tab").and_then(|v| v.as_bool()).unwrap_or(true);
     let hover_switch_tab = root.get("hover_switch_tab").and_then(|v| v.as_bool()).unwrap_or(false);
+    let autostart = root.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false);
+    let todo_remind_sound = root.get("todo_remind_sound").and_then(|v| v.as_bool()).unwrap_or(false);
+    let todo_sound = root.get("todo_sound").and_then(|v| v.as_str())
+        .filter(|s| crate::remind::is_known_sound(s))
+        .unwrap_or(crate::remind::DEFAULT_SOUND).to_string();
+    let todo_toast_secs = root.get("todo_toast_secs").and_then(|v| v.as_u32())
+        .unwrap_or(TOAST_SECS_DEFAULT).clamp(TOAST_SECS_MIN, TOAST_SECS_MAX);
+    let todo_default_remind_min = root.get("todo_default_remind_min").and_then(|v| v.as_u32())
+        .unwrap_or(0).min(REMIND_MAX_MIN);
+    let todo_global_at_due = root.get("todo_global_at_due").and_then(|v| v.as_bool()).unwrap_or(false);
     let icon_cols = root.get("icon_cols").and_then(|v| v.as_usize()).unwrap_or(8);
     let icon_cols = if icon_cols <= 6 { 6 } else if icon_cols <= 8 { 8 } else { 10 };
     let cut_on_drop = root.get("cut_on_drop").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -756,8 +834,17 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
             let done = item.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
             let due = item.get("due").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
             let created = item.get("created").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+            let remind_before_min = item.get("remind_before_min").and_then(|v| v.as_u32())
+                .unwrap_or(0).min(REMIND_MAX_MIN);
+            // "到时间提醒" only applies when no advance offset is set.
+            let remind_at_due = item.get("remind_at_due").and_then(|v| v.as_bool()).unwrap_or(false)
+                && remind_before_min == 0;
+            // Explicit "不提醒" mute only applies when no reminder is configured.
+            let remind_muted = item.get("remind_muted").and_then(|v| v.as_bool()).unwrap_or(false)
+                && remind_before_min == 0 && !remind_at_due;
+            let notified = item.get("notified").and_then(|v| v.as_bool()).unwrap_or(false);
             if !id.is_empty() && !text.trim().is_empty() {
-                todos.push(Todo { id, text, done, due, created });
+                todos.push(Todo { id, text, done, due, created, remind_before_min, remind_at_due, remind_muted, notified });
             }
         }
     }
@@ -786,7 +873,8 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
     Ok(Config {
         websites, site_tabs, site_show_all_tab, tabs, moved, site_cols, site_rows,
         collapse_delay_ms, hover_expand_px, island_width, island_height, theme, show_all_tab,
-        hover_switch_tab, icon_cols, cut_on_drop, notes, todos,
+        hover_switch_tab, autostart, todo_remind_sound, todo_sound, todo_toast_secs,
+        todo_default_remind_min, todo_global_at_due, icon_cols, cut_on_drop, notes, todos,
         show_sites, show_icons, show_todos, show_notes,
     })
 }
@@ -849,8 +937,12 @@ pub fn to_json(cfg: &Config) -> String {
     for (i, t) in cfg.todos.iter().enumerate() {
         if i > 0 { out.push(','); }
         out.push_str(&format!(
-            "\n    {{ \"id\": {}, \"text\": {}, \"done\": {}, \"due\": {}, \"created\": {} }}",
-            jstr(&t.id), jstr(&t.text), if t.done { "true" } else { "false" }, t.due, t.created));
+            "\n    {{ \"id\": {}, \"text\": {}, \"done\": {}, \"due\": {}, \"created\": {}, \"remind_before_min\": {}, \"remind_at_due\": {}, \"remind_muted\": {}, \"notified\": {} }}",
+            jstr(&t.id), jstr(&t.text), if t.done { "true" } else { "false" }, t.due, t.created,
+            t.remind_before_min.min(REMIND_MAX_MIN),
+            if t.remind_at_due && t.remind_before_min == 0 { "true" } else { "false" },
+            if t.remind_muted && t.remind_before_min == 0 && !t.remind_at_due { "true" } else { "false" },
+            if t.notified { "true" } else { "false" }));
     }
     if !cfg.todos.is_empty() { out.push_str("\n  "); }
     out.push_str("],\n  \"site_tabs\": [");
@@ -859,12 +951,18 @@ pub fn to_json(cfg: &Config) -> String {
         out.push_str(&jstr(t));
     }
     out.push_str(&format!(
-        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {}\n}}\n",
+        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {}\n}}\n",
         if cfg.site_show_all_tab { "true" } else { "false" },
         cfg.cols(), cfg.rows(), cfg.collapse_delay_ms, cfg.hover_expand_px,
         cfg.width(), cfg.height(), jstr(&cfg.theme),
         if cfg.show_all_tab { "true" } else { "false" },
         if cfg.hover_switch_tab { "true" } else { "false" },
+        if cfg.autostart { "true" } else { "false" },
+        if cfg.todo_remind_sound { "true" } else { "false" },
+        jstr(&cfg.todo_sound),
+        cfg.toast_secs(),
+        cfg.todo_default_remind_min.min(REMIND_MAX_MIN),
+        if cfg.todo_global_at_due { "true" } else { "false" },
         cfg.icon_cols(), if cfg.cut_on_drop { "true" } else { "false" },
         if cfg.show_sites { "true" } else { "false" },
         if cfg.show_icons { "true" } else { "false" },
@@ -918,7 +1016,15 @@ mod tests {
         assert_eq!(c.visible_tabs(), vec![0, 1, 2, 3]);
         // New defaults: hover-to-switch is opt-in; proximity expansion starts at 0 (bar only).
         assert!(!c.hover_switch_tab);
+        assert!(!c.autostart, "开机自启动默认关闭");
         assert_eq!(c.hover_expand_px, PROX_DEFAULT);
+        // To-do reminder sound defaults: sound off (opt-in), default tone, 8s popup, no advance.
+        assert!(!c.todo_remind_sound, "弹窗响铃默认关闭");
+        assert_eq!(c.todo_sound, crate::remind::DEFAULT_SOUND);
+        assert_eq!(c.toast_secs(), TOAST_SECS_DEFAULT);
+        assert_eq!(c.toast_ms(), TOAST_SECS_DEFAULT * 1000);
+        assert_eq!(c.todo_default_remind_min, 0);
+        assert!(!c.todo_global_at_due, "全局到时间提醒默认关闭");
     }
     #[test]
     fn roundtrip() {
@@ -935,6 +1041,12 @@ mod tests {
         c.theme = "mecha".into();
         c.show_all_tab = false;
         c.hover_switch_tab = true;
+        c.autostart = true;
+        c.todo_remind_sound = true;
+        c.todo_sound = "chimes".into();
+        c.todo_toast_secs = 15;
+        c.todo_default_remind_min = 30;
+        c.todo_global_at_due = true;
         c.hover_expand_px = 48;
         c.icon_cols = 10;
         c.cut_on_drop = false;
@@ -950,6 +1062,7 @@ mod tests {
         c.todos.push(Todo {
             id: "t1".into(), text: "明天 9 点开会".into(), done: true,
             due: 1_797_000_000_000, created: 1_796_900_000_000,
+            remind_before_min: 15, remind_at_due: false, remind_muted: false, notified: true,
         });
         c.show_todos = false;
         c.show_notes = false;
@@ -966,6 +1079,13 @@ mod tests {
         assert_eq!(c2.theme, "mecha");
         assert!(!c2.show_all_tab);
         assert!(c2.hover_switch_tab);
+        assert!(c2.autostart);
+        assert!(c2.todo_remind_sound);
+        assert_eq!(c2.todo_sound, "chimes");
+        assert_eq!(c2.toast_secs(), 15);
+        assert_eq!(c2.toast_ms(), 15_000);
+        assert_eq!(c2.todo_default_remind_min, 30);
+        assert!(c2.todo_global_at_due);
         assert_eq!(c2.hover_expand_px, 48);
         assert_eq!(c2.icon_cols(), 10);
         assert_eq!(c2.icons_per_page(), 30);
@@ -978,6 +1098,8 @@ mod tests {
         assert_eq!(c2.todos[0].text, "明天 9 点开会");
         assert!(c2.todos[0].done);
         assert_eq!((c2.todos[0].due, c2.todos[0].created), (1_797_000_000_000, 1_796_900_000_000));
+        assert_eq!(c2.todos[0].remind_before_min, 15);
+        assert!(c2.todos[0].notified);
         assert!(c2.show_sites && c2.show_icons);
         assert!(!c2.show_todos && !c2.show_notes);
         assert_eq!(c2.visible_tabs(), vec![0, 1]);
@@ -993,6 +1115,36 @@ mod tests {
         assert_eq!(c.site_tabs, vec!["全部", "常用", "娱乐", "学习"]);
         assert!(c.site_show_all_tab);
         assert!(!c.hover_switch_tab, "旧配置未写 hover_switch_tab 时默认关闭悬浮切换");
+        assert!(!c.autostart, "旧配置未写 autostart 时默认关闭开机自启动");
+        // Legacy configs without reminder sound fields keep sound off, get the default tone,
+        // the 8 s popup and no default advance.
+        assert!(!c.todo_remind_sound, "旧配置未写 todo_remind_sound 时默认关闭响铃");
+        assert_eq!(c.todo_sound, crate::remind::DEFAULT_SOUND);
+        assert_eq!(c.toast_secs(), TOAST_SECS_DEFAULT);
+        assert_eq!(c.todo_default_remind_min, 0, "旧配置默认不自动加提醒");
+        assert!(!c.todo_global_at_due, "旧配置未写 todo_global_at_due 时默认关闭全局到时间提醒");
+        // Unknown sound ids fall back to the default; out-of-range values clamp.
+        let bad_sound = r#"{ "websites": [], "tabs": [], "moved": [], "todo_sound": "nope", "todo_toast_secs": 999, "todo_default_remind_min": 999999 }"#;
+        let bs = parse_config(bad_sound).unwrap();
+        assert_eq!(bs.todo_sound, crate::remind::DEFAULT_SOUND);
+        assert_eq!(bs.todo_toast_secs, TOAST_SECS_MAX);
+        assert_eq!(bs.todo_default_remind_min, REMIND_MAX_MIN);
+        let tiny_sound = r#"{ "websites": [], "tabs": [], "moved": [], "todo_sound": "tada", "todo_toast_secs": 1, "todo_remind_sound": true }"#;
+        let ts = parse_config(tiny_sound).unwrap();
+        assert_eq!(ts.todo_sound, "tada");
+        assert_eq!(ts.todo_toast_secs, TOAST_SECS_MIN);
+        assert!(ts.todo_remind_sound);
+        // Legacy todos without reminder fields default to "no reminder".
+        let legacy_todo = r#"{ "websites": [], "tabs": [], "moved": [], "todos": [
+            { "id": "old1", "text": "旧待办", "done": false, "due": 1797000000000, "created": 1 },
+            { "id": "old2", "text": "超大提前量", "done": false, "due": 1797000000000, "remind_before_min": 999999, "notified": true }
+        ] }"#;
+        let lt = parse_config(legacy_todo).unwrap();
+        assert_eq!(lt.todos[0].remind_before_min, 0);
+        assert!(!lt.todos[0].remind_at_due, "旧配置未写 remind_at_due 时默认不倒点提醒");
+        assert!(!lt.todos[0].notified);
+        assert_eq!(lt.todos[1].remind_before_min, REMIND_MAX_MIN);
+        assert!(lt.todos[1].notified);
         assert_eq!(c.hover_expand_px, PROX_DEFAULT);
         assert_eq!(c.icon_cols(), 8);
         assert!(c.cut_on_drop);
@@ -1153,14 +1305,84 @@ mod tests {
     }
 
     #[test]
+    fn at_due_reminder_defaults_and_roundtrip() {
+        // Todos without the new flag keep "no reminder" instead of becoming at-due reminders.
+        let legacy = r#"{ "websites": [], "tabs": [], "moved": [], "todos": [
+            { "id": "a", "text": "旧待办", "done": false, "due": 1797000000000, "created": 1, "remind_before_min": 0, "notified": false }
+        ] }"#;
+        let c = parse_config(legacy).unwrap();
+        assert!(!c.todos[0].remind_at_due && !c.todos[0].reminder_on());
+        let mut c = Config::default();
+        c.todos.clear();
+        c.todos.push(Todo { id: "d".into(), text: "到点提醒".into(), done: false,
+            due: 1_797_000_000_000, created: 1, remind_before_min: 0, remind_at_due: true, remind_muted: false, notified: false });
+        c.todos.push(Todo { id: "b".into(), text: "提前优先".into(), done: false,
+            due: 1_797_000_000_000, created: 2, remind_before_min: 15, remind_at_due: true, remind_muted: false, notified: false });
+        let s = to_json(&c);
+        assert!(s.contains("\"remind_at_due\": true"));
+        let c2 = parse_config(&s).unwrap();
+        assert!(c2.todos[0].remind_at_due && c2.todos[0].reminder_on());
+        assert_eq!(c2.todos[0].remind_before_min, 0);
+        // An advance offset always wins over the at-due flag.
+        assert!(!c2.todos[1].remind_at_due);
+        assert_eq!(c2.todos[1].remind_before_min, 15);
+        // parse also drops a hand-written at-due flag when an offset is present.
+        let both = r#"{ "websites": [], "tabs": [], "moved": [], "todos": [
+            { "id": "x", "text": "两者都有", "done": false, "due": 1797000000000, "remind_before_min": 5, "remind_at_due": true }
+        ] }"#;
+        let b = parse_config(both).unwrap();
+        assert!(!b.todos[0].remind_at_due);
+        assert_eq!(b.todos[0].remind_before_min, 5);
+    }
+
+    #[test]
+    fn remind_muted_opts_out_of_global_at_due() {
+        let mut c = Config::default();
+        c.todos.clear();
+        c.todos.push(Todo { id: "m".into(), text: "不提醒".into(), done: false,
+            due: 1_797_000_000_000, created: 1, remind_before_min: 0, remind_at_due: false,
+            remind_muted: true, notified: false });
+        let s = to_json(&c);
+        assert!(s.contains("\"remind_muted\": true"));
+        let c2 = parse_config(&s).unwrap();
+        assert!(c2.todos[0].remind_muted);
+        assert!(!c2.todos[0].remind_at_due);
+        assert!(!c2.todos[0].reminder_on());
+        // Global on covers default todos, but an explicit mute opts out.
+        let mut def = c2.todos[0].clone();
+        def.remind_muted = false;
+        assert!(def.reminder_active(true));
+        assert!(!def.reminder_active(false));
+        assert!(!c2.todos[0].reminder_active(true));
+        // Advance reminders stay active regardless of the mute flag / global switch.
+        let mut adv = def.clone();
+        adv.remind_before_min = 15;
+        assert!(adv.reminder_active(false));
+        assert!(adv.reminder_active(true));
+        // Legacy configs keep remind_muted = false (so global at-due covers them).
+        let legacy = r#"{ "websites": [], "tabs": [], "moved": [], "todos": [
+            { "id": "old", "text": "旧待办", "done": false, "due": 1797000000000, "created": 1 }
+        ] }"#;
+        let lc = parse_config(legacy).unwrap();
+        assert!(!lc.todos[0].remind_muted);
+        assert!(lc.todos[0].reminder_active(true));
+        // A stale mute flag is ignored when an explicit reminder is present.
+        let conflict = r#"{ "websites": [], "tabs": [], "moved": [], "todos": [
+            { "id": "x", "text": "冲突", "done": false, "due": 1797000000000, "remind_at_due": true, "remind_muted": true }
+        ] }"#;
+        let cc = parse_config(conflict).unwrap();
+        assert!(cc.todos[0].remind_at_due && !cc.todos[0].remind_muted);
+    }
+
+    #[test]
     fn todo_ordering_and_pending_done_split() {
         let mut c = Config::default();
         c.todos = vec![
-            Todo { id: "a".into(), text: "A".into(), done: false, due: 0, created: 10 },
-            Todo { id: "b".into(), text: "B".into(), done: false, due: 300, created: 11 },
-            Todo { id: "c".into(), text: "C".into(), done: true, due: 0, created: 12 },
-            Todo { id: "d".into(), text: "D".into(), done: false, due: 100, created: 13 },
-            Todo { id: "e".into(), text: "E".into(), done: false, due: 0, created: 14 },
+            Todo { id: "a".into(), text: "A".into(), done: false, due: 0, created: 10, remind_before_min: 0, remind_at_due: false, remind_muted: false, notified: false },
+            Todo { id: "b".into(), text: "B".into(), done: false, due: 300, created: 11, remind_before_min: 5, remind_at_due: false, remind_muted: false, notified: false },
+            Todo { id: "c".into(), text: "C".into(), done: true, due: 0, created: 12, remind_before_min: 0, remind_at_due: false, remind_muted: false, notified: false },
+            Todo { id: "d".into(), text: "D".into(), done: false, due: 100, created: 13, remind_before_min: 0, remind_at_due: false, remind_muted: false, notified: false },
+            Todo { id: "e".into(), text: "E".into(), done: false, due: 0, created: 14, remind_before_min: 0, remind_at_due: false, remind_muted: false, notified: false },
         ];
         assert_eq!(c.todo_pending(0), vec![3, 1, 0, 4]);
         assert_eq!(c.todo_done(), vec![2]);

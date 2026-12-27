@@ -19,6 +19,7 @@ pub type HMENU = isize;
 pub type HANDLE = isize;
 pub type HGLOBAL = HANDLE;
 pub type HHOOK = isize;
+pub type HKEY = isize;
 pub type WPARAM = usize;
 pub type LPARAM = isize;
 pub type LRESULT = isize;
@@ -208,6 +209,8 @@ pub const WS_EX_APPWINDOW: DWORD = 0x0004_0000;
 pub const CS_DROPSHADOW: UINT = 0x0002_0000;
 pub const CS_DBLCLKS: UINT = 0x0008;
 pub const WM_ACTIVATE: UINT = 0x0006;
+pub const WM_MOUSEACTIVATE: UINT = 0x0021;
+pub const MA_NOACTIVATE: LRESULT = 3;
 pub const WA_INACTIVE: usize = 0;
 pub const WM_LBUTTONDBLCLK: UINT = 0x0203;
 pub const GWL_EXSTYLE: c_int = -20;
@@ -312,7 +315,18 @@ pub const LR_SHARED: UINT = 0x0000_8000;
 pub const IDI_APPLICATION: *const u16 = 32512usize as *const u16;
 pub const IDC_ARROW: *const u16 = 32512usize as *const u16;
 pub const ERROR_ALREADY_EXISTS: DWORD = 183;
+pub const ERROR_FILE_NOT_FOUND: i32 = 2;
+pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as i32 as isize;
+pub const KEY_SET_VALUE: DWORD = 0x0002;
+pub const KEY_QUERY_VALUE: DWORD = 0x0001;
+pub const REG_SZ: DWORD = 1;
 pub const MONITOR_DEFAULTTONEAREST: DWORD = 0x0000_0002;
+/// PlaySoundW flags (winmm): asynchronous playback, selected from the
+/// registry scheme aliases or from a media file path.
+pub const SND_ASYNC: DWORD = 0x0001;
+pub const SND_NODEFAULT: DWORD = 0x0002;
+pub const SND_ALIAS: DWORD = 0x0001_0000;
+pub const SND_FILENAME: DWORD = 0x0002_0000;
 pub const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
 pub const SW_SHOWNORMAL_EXEC: c_int = 1;
 
@@ -470,6 +484,23 @@ impl Default for PAINTSTRUCT {
     }
 }
 
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegCreateKeyExW(hKey: HKEY, lpSubKey: *const u16, Reserved: DWORD, lpClass: *const u16,
+        dwOptions: DWORD, samDesired: DWORD, lpSecurityAttributes: *const c_void,
+        phkResult: *mut HKEY, lpdwDisposition: *mut DWORD) -> i32;
+    pub fn RegOpenKeyExW(hKey: HKEY, lpSubKey: *const u16, ulOptions: DWORD,
+        samDesired: DWORD, phkResult: *mut HKEY) -> i32;
+    pub fn RegSetValueExW(hKey: HKEY, lpValueName: *const u16, Reserved: DWORD, dwType: DWORD,
+        lpData: *const u8, cbData: DWORD) -> i32;
+    pub fn RegDeleteValueW(hKey: HKEY, lpValueName: *const u16) -> i32;
+    pub fn RegQueryValueExW(hKey: HKEY, lpValueName: *const u16, lpReserved: *mut DWORD,
+        lpType: *mut DWORD, lpData: *mut u8, lpcbData: *mut DWORD) -> i32;
+    #[cfg(test)]
+    pub fn RegDeleteKeyW(hKey: HKEY, lpSubKey: *const u16) -> i32;
+    pub fn RegCloseKey(hKey: HKEY) -> i32;
+}
+
 #[link(name = "shell32")]
 extern "system" {
     pub fn ShellExecuteW(hwnd: HWND, lpOperation: *const u16, lpFile: *const u16, lpParameters: *const u16,
@@ -481,6 +512,13 @@ extern "system" {
     pub fn DragAcceptFiles(hWnd: HWND, fAccept: BOOL);
     pub fn DragQueryFileW(hDrop: HDROP, iFile: UINT, lpszFile: *mut u16, cch: UINT) -> UINT;
     pub fn DragFinish(hDrop: HDROP);
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    /// Play a system sound (by registry alias) or a .wav file; returns FALSE when
+    /// nothing could be played. Asynchronous calls stop any sound already playing.
+    pub fn PlaySoundW(pszSound: *const u16, hmod: HINSTANCE, fdwSound: DWORD) -> BOOL;
 }
 
 #[link(name = "urlmon")]

@@ -96,7 +96,7 @@ fn fade(c: (u8, u8, u8), bg: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
 // Theme painting
 // ======================================================================
 
-fn draw_panel_bg(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32, h: i32, sc: f32) {
+pub(crate) fn draw_panel_bg(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32, h: i32, sc: f32) {
     match look.theme {
         Theme::Glass => {
             let r = s(14, sc);

@@ -178,6 +178,8 @@ pub enum Action {
     TodoEdit(usize),
     /// 待办: delete one task (×).
     TodoDel(usize),
+    /// 待办: open the reminder-offset menu for one task (bell).
+    TodoRemind(usize),
     /// 待办: expand / collapse the completed section.
     TodoShowDone,
     /// 待办: remove all completed tasks.
@@ -2181,9 +2183,9 @@ fn draw_todos(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
         if add_hover { look.card_hover } else { look.card }, 0.92,
         if add_hover { look.accent } else { look.card_bd }, if add_hover { 1.0 } else { 0.8 }, 1);
     let hint = if total_todos(cfg) == 0 {
-        "＋ 添加待办，如「明天 9 点开会」"
+        "＋ 添加待办，可以设置时间，如「明天 9 点开会」"
     } else {
-        "＋ 添加待办：写一句话，如「明天 9 点开会」「周五 18:00 提交」"
+        "＋ 添加待办，可以设置时间，如「明天 9 点开会 提前 15 分钟」「周五 18:00 提交」"
     };
     let hint = c.ellipsis(hint, scale_px(12, sc), win::FW_NORMAL, field_w - scale_px(24, sc));
     c.text_cy(field_x + scale_px(12, sc), tb_y + tb_h / 2 + 1, &hint, scale_px(12, sc),
@@ -2225,7 +2227,7 @@ fn draw_todos(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
         c.text_cy(cx, mid - scale_px(8, sc), "还没有待办", scale_px(15, sc), win::FW_SEMIBOLD, look.text, 1);
         c.text_cy(cx, mid + scale_px(16, sc), "点上方输入框写一句话，如「明天 9 点开会」「周五 18:00 提交」",
             scale_px(11, sc), win::FW_NORMAL, look.sub, 1);
-        c.text_cy(cx, mid + scale_px(36, sc), "会自动识别日期时间 · 逾期变红 · 完成后折叠在「已完成」里",
+        c.text_cy(cx, mid + scale_px(36, sc), "自动识别日期时间与「提前15分钟」· 逾期变红 · 点小铃铛可设提醒",
             scale_px(11, sc), win::FW_NORMAL, look.sub, 1);
         return;
     }
@@ -2255,7 +2257,8 @@ fn draw_todos(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
             Entry::Row(idx) => {
                 let t = &todos[idx];
                 let row_hovered = is_hovered(c, |a| {
-                    matches!(a, Action::TodoToggle(k) | Action::TodoEdit(k) | Action::TodoDel(k) if *k == idx)
+                    matches!(a, Action::TodoToggle(k) | Action::TodoEdit(k) | Action::TodoDel(k)
+                        | Action::TodoRemind(k) if *k == idx)
                 });
                 card_box(c, look, pad, y, full_w, row_h, row_hovered, sc);
 
@@ -2289,18 +2292,36 @@ fn draw_todos(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
                 let hr = dr + scale_px(3, sc);
                 c.hit(del_x - hr, cy - hr, hr * 2, hr * 2, Action::TodoDel(idx));
 
-                // due label (right aligned before ×)
-                let due_x = pad + full_w - scale_px(34, sc);
+                // reminder bell (only meaningful for pending tasks with a due time)
+                let show_bell = !t.done && t.due > 0;
+                let bell_x = del_x - scale_px(28, sc);
+                if show_bell {
+                    let bell_hover = is_hovered(c, |a| *a == Action::TodoRemind(idx));
+                    let br = scale_px(12, sc).max(7);
+                    if bell_hover {
+                        c.rr(bell_x - br, cy - br, br * 2, br * 2, br, look.btn_hover, 1.0);
+                    }
+                    let bell_col = if bell_hover || t.reminder_active(input.config.todo_global_at_due) { look.accent } else { look.sub };
+                    c.glyph(bell_x, cy + 1, 0xEA8F, scale_px(14, sc).max(10), bell_col);
+                    c.hit(bell_x - br, cy - br, br * 2, br * 2, Action::TodoRemind(idx));
+                }
+
+                // due label (right aligned before bell / ×)
+                let due_right = if show_bell {
+                    bell_x - scale_px(14, sc)
+                } else {
+                    del_x - scale_px(16, sc)
+                };
                 let due_strip = scale_px(4, sc);
-                let mut text_right = due_x;
+                let mut text_right = due_right;
                 if t.due > 0 {
                     let (due_txt, overdue) = crate::todo::format_due(t.due, now, t.done);
                     let due_fs = scale_px(10, sc);
-                    let due_w = c.text_width(&due_txt, scale_px(10, sc), win::FW_NORMAL) + scale_px(10, sc);
+                    let weight = if overdue { win::FW_SEMIBOLD } else { win::FW_NORMAL };
+                    let due_w = c.text_width(&due_txt, due_fs, weight);
                     let col = if overdue { (248, 113, 113) } else { look.sub };
-                    c.text_cy(due_x - due_w, cy, &due_txt, due_fs,
-                        if overdue { win::FW_SEMIBOLD } else { win::FW_NORMAL }, col, 2);
-                    text_right = due_x - due_w - due_strip;
+                    c.text_cy(due_right, cy, &due_txt, due_fs, weight, col, 2);
+                    text_right = due_right - due_w - due_strip;
                 }
 
                 // title text + row edit hit
@@ -2661,6 +2682,39 @@ mod preview_tests {
     }
 
     #[test]
+    fn todo_bells_only_on_pending_rows_with_due_time() {
+        use crate::config::Todo;
+        let now = 1_797_000_000_000i64;
+        let mut cfg = base("glass");
+        cfg.todos = vec![
+            Todo { id: "a".into(), text: "有截止时间".into(), done: false,
+                due: now + 3_600_000, created: now - 30, remind_before_min: 15, remind_at_due: false, remind_muted: false, notified: false },
+            Todo { id: "b".into(), text: "没有截止时间".into(), done: false,
+                due: 0, created: now - 20, remind_before_min: 15, remind_at_due: false, remind_muted: false, notified: false },
+            Todo { id: "c".into(), text: "已完成".into(), done: true,
+                due: now + 7_200_000, created: now - 10, remind_before_min: 5, remind_at_due: false, remind_muted: false, notified: false },
+        ];
+        let favicons: Vec<HICON> = vec![0; cfg.websites.len()];
+        let input = RenderInput {
+            expanded: true, pinned: false, main_tab: 2, icon_tab: 0,
+            site_tab: 0, page: 0, hover: None, hover_action: None,
+            websites: &cfg.websites, favicons: &favicons,
+            config: &cfg, icons: &[], note_thumbs: &[], note_previews: &[],
+            todo_show_done: true, now_ms: now, scale: 1.0, drag: None,
+        };
+        let mut c = Canvas::new(expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
+        draw_expanded(&mut c, &input, 1.0);
+        let bells: Vec<usize> = c.hits.iter().filter_map(|h| {
+            if let Action::TodoRemind(i) = h.action { Some(i) } else { None }
+        }).collect();
+        assert_eq!(bells, vec![0], "only pending todos with a due time get a bell button");
+        // The bell and delete hit regions of that row must not overlap.
+        let bell = c.hits.iter().find(|h| h.action == Action::TodoRemind(0)).unwrap();
+        let del = c.hits.iter().find(|h| h.action == Action::TodoDel(0)).unwrap();
+        assert!(bell.x + bell.w <= del.x, "bell hit region overlaps delete button");
+    }
+
+    #[test]
     fn render_all_theme_previews() {
         for info in Theme::ALL {
             let cfg = base(info.id);
@@ -2680,15 +2734,15 @@ mod preview_tests {
         let mut tcfg = base("glass");
         tcfg.todos = vec![
             crate::config::Todo { id: "1".into(), text: "提交周报".into(), done: false,
-                due: now - 3 * 3_600_000, created: now - 100 },
+                due: now - 3 * 3_600_000, created: now - 100, remind_before_min: 0, remind_at_due: false, remind_muted: false, notified: false },
             crate::config::Todo { id: "2".into(), text: "明天 9 点开会".into(), done: false,
-                due: now + 5 * 3_600_000, created: now - 90 },
+                due: now + 5 * 3_600_000, created: now - 90, remind_before_min: 15, remind_at_due: false, remind_muted: false, notified: false },
             crate::config::Todo { id: "3".into(), text: "买牛奶（没有截止时间）".into(), done: false,
-                due: 0, created: now - 80 },
+                due: 0, created: now - 80, remind_before_min: 0, remind_at_due: false, remind_muted: false, notified: false },
             crate::config::Todo { id: "4".into(), text: "预约体检".into(), done: false,
-                due: now + 27 * 3_600_000, created: now - 70 },
+                due: now + 27 * 3_600_000, created: now - 70, remind_before_min: 0, remind_at_due: false, remind_muted: false, notified: false },
             crate::config::Todo { id: "5".into(), text: "交水费".into(), done: true,
-                due: now - 48 * 3_600_000, created: now - 60 },
+                due: now - 48 * 3_600_000, created: now - 60, remind_before_min: 0, remind_at_due: false, remind_muted: false, notified: false },
         ];
         render("glass", 2, &tcfg, &th, &pv);
         tcfg.todos.truncate(0);

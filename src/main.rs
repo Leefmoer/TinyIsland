@@ -4,6 +4,7 @@
 //! Hover: expands into [网站直达] + [桌面图标] + [待办] + [便签] (feature tabs can be hidden in settings).
 //! Fullscreen apps: the island hides itself automatically.
 
+mod autostart;
 mod clip;
 mod config;
 mod desktop;
@@ -14,6 +15,7 @@ mod menu;
 mod notes;
 mod ole;
 mod preview;
+mod remind;
 mod settings;
 mod todo;
 mod ui;
@@ -37,6 +39,9 @@ const TIMER_TODO: UINT = 3;
 /// pointer enters the configured proximity margin (`cfg.hover_expand_px`).
 const TIMER_PROXIMITY: UINT = 4;
 const PROXIMITY_INTERVAL_MS: UINT = 40;
+/// Polls todos for due reminders (per-todo advance offset, 0 = off).
+const TIMER_REMIND: UINT = 5;
+const REMIND_POLL_MS: UINT = 1_000;
 /// Feature-tab indices (fixed; visibility comes from config.show_*).
 const TAB_SITES: usize = 0;
 const TAB_ICONS: usize = 1;
@@ -60,6 +65,11 @@ const MENU_TODO_TOGGLE: usize = 19;
 const MENU_TODO_EDIT: usize = 20;
 const MENU_TODO_DEL: usize = 21;
 const MENU_INSTALL_UPDATE: usize = 22;
+const MENU_TODO_REMIND: usize = 23;
+/// Menu id for the "到时间提醒" entry of the per-todo reminder submenu.
+/// Advance presets use their minute count as id (<= REMIND_MAX_MIN), so this
+/// value cannot collide with them.
+const REMIND_MENU_AT_DUE: usize = 1_000_000;
 /// Pixels the cursor must travel with the button held before an icon card
 /// turns into an in-island drag reorder or an OLE drag back to Explorer.
 const DRAG_THRESHOLD: i32 = 6;
@@ -647,6 +657,7 @@ unsafe fn run_action(app: &mut App, action: Action) {
         Action::TodoToggle(i) => toggle_todo(app, i),
         Action::TodoEdit(i) => edit_todo(app, i),
         Action::TodoDel(i) => delete_todo(app, i),
+        Action::TodoRemind(i) => todo_remind_menu(app, i, None),
         Action::TodoShowDone => {
             app.todo_show_done = !app.todo_show_done;
             clamp_todo_page(app);
@@ -948,6 +959,19 @@ unsafe fn clamp_todo_page(app: &mut App) {
     }
 }
 
+/// Reminder offset for a newly added todo: an explicit "提前N分钟" phrase
+/// wins; otherwise dated todos inherit the user's default from settings
+/// (0 = no reminder, the default); undated todos never remind.
+fn initial_reminder(parsed: &todo::Parsed, default_min: u32) -> u32 {
+    if parsed.due <= 0 {
+        0
+    } else if parsed.remind_before_min > 0 {
+        parsed.remind_before_min
+    } else {
+        default_min.min(config::REMIND_MAX_MIN)
+    }
+}
+
 unsafe fn add_todo(app: &mut App) {
     if app.main_tab != TAB_TODOS {
         return;
@@ -968,8 +992,12 @@ unsafe fn add_todo(app: &mut App) {
         id = format!("t{}_{}", now, n);
         n += 1;
     }
+    let remind_before_min = initial_reminder(&parsed, app.cfg.todo_default_remind_min);
     let title = if parsed.title.is_empty() { text } else { parsed.title };
-    app.cfg.todos.push(config::Todo { id, text: title, done: false, due: parsed.due, created: now });
+    app.cfg.todos.push(config::Todo {
+        id, text: title, done: false, due: parsed.due, created: now,
+        remind_before_min, remind_at_due: false, remind_muted: false, notified: false,
+    });
     let new_idx = app.cfg.todos.len() - 1;
     let pending = app.cfg.todo_pending(now);
     let pos = pending.iter().position(|&i| i == new_idx).unwrap_or(0);
@@ -1026,9 +1054,36 @@ unsafe fn edit_todo(app: &mut App, idx: usize) {
     }
     let now = todo::now_ms();
     let parsed = todo::parse(&text, now);
+    let title = if parsed.title.is_empty() { text.clone() } else { parsed.title.clone() };
     if let Some(t) = app.cfg.todos.get_mut(idx) {
-        t.text = parsed.title;
-        t.due = parsed.due;
+        let old_due = t.due;
+        let old_rem = t.remind_before_min;
+        let old_at_due = t.remind_at_due;
+        let old_muted = t.remind_muted;
+        t.text = title;
+        // The inline editor starts from the bare title, so a plain title edit
+        // keeps the existing due time and reminder; a new date/time phrase in
+        // the edited text replaces them, and a new "提前N分钟" phrase updates
+        // the reminder offset (and cancels an at-due reminder).
+        if parsed.due > 0 {
+            t.due = parsed.due;
+        }
+        if parsed.remind_before_min > 0 {
+            t.remind_before_min = parsed.remind_before_min;
+            t.remind_at_due = false;
+            t.remind_muted = false;
+        }
+        if t.due == 0 {
+            t.clear_reminder();
+        }
+        t.remind_before_min = t.remind_before_min.min(config::REMIND_MAX_MIN);
+        if t.remind_at_due && t.remind_before_min > 0 {
+            t.remind_at_due = false;
+        }
+        if t.due != old_due || t.remind_before_min != old_rem || t.remind_at_due != old_at_due
+            || t.remind_muted != old_muted {
+            t.notified = false;
+        }
     }
     clamp_todo_page(app);
     app.hover = None;
@@ -1036,24 +1091,157 @@ unsafe fn edit_todo(app: &mut App, idx: usize) {
     redraw(app);
 }
 
-/// Right-click a todo row: toggle done / edit / delete.
+/// Per-todo reminder submenu: 不提醒 / 到时间提醒 / 5 分钟 / 15 分钟 / 30 分钟 / 1 小时 / 1 天.
+/// `at` is the screen point to open at (None = current cursor position).
+unsafe fn todo_remind_menu(app: &mut App, idx: usize, at: Option<(i32, i32)>) {
+    let Some(t) = app.cfg.todos.get(idx).cloned() else { return };
+    if t.done || t.due <= 0 {
+        return;
+    }
+    let cur = t.remind_before_min;
+    let (cur_off, cur_at_due, follows_global) = remind::menu_marks(
+        cur, t.remind_at_due, t.remind_muted, app.cfg.todo_global_at_due);
+    let at_due_label = if follows_global { "到时间提醒（全局）" } else { "到时间提醒" };
+    let mut vals: Vec<u32> = remind::PRESETS.to_vec();
+    if cur != 0 && !vals.contains(&cur) {
+        vals.push(cur);
+    }
+    vals.sort_unstable();
+    vals.dedup();
+    let mut items = vec![
+        MenuItem::new(0, &remind::advance_label(0)).icon(if cur_off { 0xE73E } else { 0 }),
+        MenuItem::new(REMIND_MENU_AT_DUE, at_due_label).icon(if cur_at_due { 0xE73E } else { 0 }),
+    ];
+    for (i, &m) in vals.iter().enumerate() {
+        let mut it = MenuItem::new(m as usize, &remind::advance_label(m))
+            .icon(if cur == m { 0xE73E } else { 0 });
+        if i == 0 {
+            it = it.sep();
+        }
+        items.push(it);
+    }
+    let (x, y) = match at {
+        Some(p) => p,
+        None => {
+            let mut pt = win::POINT::default();
+            win::GetCursorPos(&mut pt);
+            (pt.x, pt.y)
+        }
+    };
+    let look = ui::Look::of(&app.cfg);
+    let sc = app.scale;
+    begin_modal(app);
+    let picked = menu::popup(app.hwnd, &look, sc, x, y, items);
+    end_modal(app_mut());
+    let Some(picked) = picked else { return };
+    let (mins, at_due, muted) = if picked == 0 {
+        (0, false, true)
+    } else if picked == REMIND_MENU_AT_DUE {
+        (0, true, false)
+    } else {
+        ((picked as u32).min(config::REMIND_MAX_MIN), false, false)
+    };
+    let Some(t) = app.cfg.todos.get_mut(idx) else { return };
+    if t.remind_before_min != mins || t.remind_at_due != at_due || t.remind_muted != muted {
+        t.remind_before_min = mins;
+        t.remind_at_due = at_due;
+        t.remind_muted = muted;
+        t.notified = false;
+        app.hover = None;
+        save_cfg(app);
+        redraw(app);
+    }
+}
+
+/// Right-click a todo row: toggle done / edit / reminder / delete.
 unsafe fn todo_context_menu(app: &mut App, idx: usize, x: i32, y: i32) {
     let Some(t) = app.cfg.todos.get(idx).cloned() else { return };
     let toggle = MenuItem::new(MENU_TODO_TOGGLE,
         if t.done { "标记为未完成" } else { "标记为已完成" }).icon(0xE73E);
-    let items = vec![
+    let mut items = vec![
         toggle,
         MenuItem::new(MENU_TODO_EDIT, "编辑").icon(0xE70F),
-        MenuItem::new(MENU_TODO_DEL, "删除").icon(0xE74D).danger(),
     ];
+    if !t.done && t.due > 0 {
+        let label = if t.remind_before_min > 0 {
+            format!("提醒：{}", remind::advance_label(t.remind_before_min).trim_start_matches("提前 ").to_string())
+        } else if t.remind_at_due {
+            "提醒：到时间".to_string()
+        } else if t.remind_muted {
+            "提醒：不提醒".to_string()
+        } else if app.cfg.todo_global_at_due {
+            "提醒：到时间（全局）".to_string()
+        } else {
+            "提醒设置…".to_string()
+        };
+        items.push(MenuItem::new(MENU_TODO_REMIND, &label).icon(0xEA8F));
+    }
+    items.push(MenuItem::new(MENU_TODO_DEL, "删除").icon(0xE74D).danger());
     let Some(cmd) = menu::popup(app.hwnd, &ui::Look::of(&app.cfg), app.scale, x, y, items)
     else { return };
     match cmd {
         MENU_TODO_TOGGLE => toggle_todo(app, idx),
         MENU_TODO_EDIT => edit_todo(app, idx),
+        MENU_TODO_REMIND => todo_remind_menu(app, idx, Some((x, y))),
         MENU_TODO_DEL => delete_todo(app, idx),
         _ => {}
     }
+}
+
+/// Scan pending todos for reminders that have come due, persist the
+/// `notified` flag and hand the alerts to the bottom-right toast queue.
+unsafe fn check_reminders(app: &mut App) {
+    let now = todo::now_ms();
+    let global_at_due = app.cfg.todo_global_at_due;
+    let pending = app.cfg.todo_pending(now);
+    let mut alerts: Vec<remind::Alert> = Vec::new();
+    for idx in pending {
+        let Some(t) = app.cfg.todos.get_mut(idx) else { continue };
+        let at_due = remind::effective_at_due(t.remind_before_min, t.remind_at_due, t.remind_muted, global_at_due);
+        if remind::should_fire(t.due, t.remind_before_min, at_due, t.done, t.notified, now) {
+            t.notified = true;
+            alerts.push(remind::Alert {
+                text: t.text.clone(),
+                due: t.due,
+                advance_min: t.remind_before_min,
+                at_due,
+            });
+        }
+    }
+    if alerts.is_empty() {
+        return;
+    }
+    save_cfg(app);
+    remind::push(alerts, ui::Look::of(&app.cfg), app.scale, app.cfg.toast_ms());
+    if app.cfg.todo_remind_sound {
+        remind::play_sound(&app.cfg.todo_sound);
+    }
+}
+
+/// Called when the user clicks a reminder toast: open (and pin) the 待办 page.
+pub(crate) unsafe fn on_todo_toast_clicked() {
+    if APP_PTR.is_null() {
+        return;
+    }
+    let app = app_mut();
+    if app.hwnd == 0 {
+        return;
+    }
+    if app.cfg.show_todos {
+        app.main_tab = TAB_TODOS;
+        app.page = 0;
+        app.todo_show_done = false;
+    }
+    app.expanded = true;
+    app.prox_armed = false;
+    // Keep the island open so the user can read / tick the task; it can be
+    // collapsed with the pin toggle or closed as usual.
+    app.pinned = true;
+    app.hover = None;
+    win::KillTimer(app.hwnd, TIMER_COLLAPSE);
+    win::ShowWindow(app.hwnd, win::SW_SHOWNORMAL);
+    set_window_active(app, app.main_tab == TAB_NOTES);
+    redraw(app);
 }
 
 unsafe fn paste_clipboard(app: &mut App) {
@@ -2183,7 +2371,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 Some(Action::SiteTab(i)) => site_tab_context_menu(app_mut(), i, pt.x, pt.y),
                 Some(Action::Note(i)) => note_context_menu(app_mut(), i, pt.x, pt.y),
                 Some(Action::TodoToggle(i)) | Some(Action::TodoEdit(i))
-                | Some(Action::TodoDel(i)) => todo_context_menu(app_mut(), i, pt.x, pt.y),
+                | Some(Action::TodoDel(i)) | Some(Action::TodoRemind(i)) => {
+                    todo_context_menu(app_mut(), i, pt.x, pt.y)
+                }
                 _ if app.main_tab == TAB_SITES => site_context_menu(app_mut(), None, pt.x, pt.y),
                 _ => {}
             }
@@ -2231,6 +2421,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                         win::KillTimer(hwnd, TIMER_TODO);
                     }
                 }
+                TIMER_REMIND => check_reminders(app),
                 TIMER_COLLAPSE => {
                     win::KillTimer(hwnd, TIMER_COLLAPSE);
                     if app.expanded && !app.pinned && app.modal == 0 {
@@ -2346,6 +2537,9 @@ fn main() {
 
         let cfg_path = config_path();
         let cfg = Config::load_or_create(&cfg_path);
+        // Keep the "start with Windows" Run entry in sync with config.json
+        // (also refreshes the exe path if the folder was moved).
+        autostart::sync(cfg.autostart);
         let hinstance = win::GetModuleHandleW(ptr::null());
 
         let class_name = win::wide("TinyIslandClass");
@@ -2449,6 +2643,7 @@ fn main() {
         win::Shell_NotifyIconW(win::NIM_ADD, &mut nid);
 
         win::SetTimer(hwnd, TIMER_FULLSCREEN, 400, None);
+        win::SetTimer(hwnd, TIMER_REMIND, REMIND_POLL_MS, None);
         // Check for a newer release once per launch (background thread, silent).
         update::start_check(hwnd, TRAY_ID, tray_icon);
 
@@ -2465,11 +2660,12 @@ fn main() {
 }
 
 /// 设置窗口起始页：按灵动岛当前页签跳到对应的设置页。
-/// 待办/便签暂时没有独立设置页，点齿轮直接进「常规」。
+/// 便签暂时没有独立设置页，点齿轮直接进「常规」。
 fn settings_start_page(main_tab: usize) -> usize {
     match main_tab {
         TAB_SITES => settings::PAGE_SITES,
         TAB_ICONS => settings::PAGE_ICONS,
+        TAB_TODOS => settings::PAGE_TODOS,
         _ => settings::PAGE_GENERAL,
     }
 }
@@ -2536,10 +2732,26 @@ mod tests {
     fn settings_gear_lands_on_matching_page() {
         assert_eq!(settings_start_page(TAB_SITES), settings::PAGE_SITES);
         assert_eq!(settings_start_page(TAB_ICONS), settings::PAGE_ICONS);
-        assert_eq!(settings_start_page(TAB_TODOS), settings::PAGE_GENERAL);
+        assert_eq!(settings_start_page(TAB_TODOS), settings::PAGE_TODOS);
         assert_eq!(settings_start_page(TAB_NOTES), settings::PAGE_GENERAL);
         // distinct pages, so each tab opens its own settings section
         assert_ne!(settings_start_page(TAB_SITES), settings_start_page(TAB_ICONS));
+        assert_ne!(settings_start_page(TAB_TODOS), settings_start_page(TAB_NOTES));
+    }
+
+    #[test]
+    fn new_todo_reminder_uses_explicit_phrase_then_default() {
+        let now = 1_800_000_000_000i64;
+        let dated = todo::parse("明天 9 点开会", now);
+        assert!(dated.due > 0 && dated.remind_before_min == 0);
+        assert_eq!(initial_reminder(&dated, 0), 0, "默认不提醒");
+        assert_eq!(initial_reminder(&dated, 15), 15, "未写提前量时套用设置默认值");
+        assert_eq!(initial_reminder(&dated, u32::MAX), config::REMIND_MAX_MIN, "默认值也被限幅");
+        let explicit = todo::parse("明天 9 点开会 提前5分钟", now);
+        assert_eq!(explicit.remind_before_min, 5);
+        assert_eq!(initial_reminder(&explicit, 30), 5, "待办里的提前短语优先于默认值");
+        let undated = todo::parse("买牛奶", now);
+        assert_eq!(initial_reminder(&undated, 30), 0, "没有截止时间的待办不提醒");
     }
 
     fn sandbox(tag: &str) -> PathBuf {

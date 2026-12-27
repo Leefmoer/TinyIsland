@@ -1,11 +1,11 @@
 {
-  "version": "0.2.3",
-  "notes": "修复灵动岛收起时透明区域挡住鼠标的问题：现在胶囊条以外的区域完全穿透，浏览器标签页关闭按钮等可以直接点击。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.2.3/TinyIsland.exe",
+  "version": "0.3.0",
+  "notes": "新增开机自启动、待办到点提醒与设置 → 待办页：可开关到时间提醒（全局/单条）、选择提醒铃声、设置弹窗停留时长与新待办默认提醒；每条待办可独立设置到时间提醒或提前 5 分钟 / 15 分钟 / 30 分钟 / 1 小时 / 1 天。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.0/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.2.3/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.2.3/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.0/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.0/TinyIsland.exe"
   ],
-  "sha256": "dfa2c6413e1702381c85a222b59b5d670b4bb87a635766f8956e65fd774bbaf6",
-  "size": 798208
+  "sha256": "96ea688443550ae4374de5b2c1f3a8e24110f01017b9028007aafb8f9ccee7f5",
+  "size": 822272
 }
