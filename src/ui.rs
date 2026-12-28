@@ -660,10 +660,57 @@ impl Canvas {
         }
     }
 
+    /// Rounded rect with a fill and a `bw` border. Each pixel is resolved as
+    /// one shape: its colour/alpha is the area mix of fill and border, then
+    /// composited source-over with the outer SDF coverage. Straight edges and
+    /// corners therefore blend with what is underneath identically, and a
+    /// translucent border no longer leaves a see-through hole on the straight
+    /// runs while the corners stay opaque.
     pub fn border_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32,
         fill: (u8, u8, u8), fa: u8, border: (u8, u8, u8), ba: u8, bw: i32) {
-        self.round_rect(x, y, w, h, r, border, ba);
-        self.round_rect(x + bw, y + bw, w - 2 * bw, h - 2 * bw, (r - bw).max(0), fill, fa);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = r.min(w / 2).min(h / 2).max(0);
+        let bw = bw.max(1);
+        let ir = (r - bw).max(0);
+        let (ix, iy, iw, ih) = (x + bw, y + bw, w - 2 * bw, h - 2 * bw);
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.w);
+        let y1 = (y + h).min(self.h);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let cov_out = Self::round_rect_cov(px, py, x, y, w, h, r);
+                if cov_out <= 0.0 {
+                    continue;
+                }
+                let cov_in = if iw > 0 && ih > 0 {
+                    Self::round_rect_cov(px, py, ix, iy, iw, ih, ir).min(cov_out)
+                } else {
+                    0.0
+                };
+                if cov_out >= 1.0 && cov_in >= 1.0 {
+                    if fa == 255 {
+                        self.set_pixel(px, py, fill, 255);
+                    } else {
+                        self.blend_cov(px, py, fill, fa, 1.0);
+                    }
+                    continue;
+                }
+                let t = if cov_out > 0.0 { cov_in / cov_out } else { 0.0 };
+                let mix = |a: u8, b: u8| -> u8 {
+                    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+                };
+                let c = (mix(border.0, fill.0), mix(border.1, fill.1), mix(border.2, fill.2));
+                let a = mix(ba, fa);
+                if cov_out >= 1.0 && a == 255 {
+                    self.set_pixel(px, py, c, 255);
+                } else {
+                    self.blend_cov(px, py, c, a, cov_out);
+                }
+            }
+        }
     }
 
     /// Rectangle with 45-degree chamfered corners (mecha style).

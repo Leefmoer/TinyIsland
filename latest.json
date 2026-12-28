@@ -1,11 +1,11 @@
 {
-  "version": "0.3.3",
-  "notes": "常规设置新增「全屏时隐藏」（默认开启）；外观新增 5 套原创主题（黑胶唱盘 / 和纸手账 / 霓虹灯箱 / 磷光终端 / 蓝图图纸，共 10 套）；圆角改用覆盖率抗锯齿，边缘更平滑；网站直达与桌面图标的「全部」标签改为汇总显示所有分类内容，不再作为独立分类。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.3/TinyIsland.exe",
+  "version": "0.3.4",
+  "notes": "修复玻璃主题卡片四周圆角消失的问题：半透明边框的直边与圆角改为按像素覆盖率统一合成，圆角在面板上连续、不再被直边的半透明拉伸盖掉。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.4/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.3/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.3/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.4/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.4/TinyIsland.exe"
   ],
-  "sha256": "a1d6a3a80d49cbb74e64557172911da5b0b01df15e74975ba4894698996b6e0a",
-  "size": 844288
+  "sha256": "7eab6427b53c950692d63353895aab2e41d745f8224b4a10d8af081aed553d65",
+  "size": 844800
 }
