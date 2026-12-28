@@ -1,11 +1,11 @@
 {
-  "version": "0.3.4",
-  "notes": "修复玻璃主题卡片四周圆角消失的问题：半透明边框的直边与圆角改为按像素覆盖率统一合成，圆角在面板上连续、不再被直边的半透明拉伸盖掉。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.4/TinyIsland.exe",
+  "version": "0.3.5",
+  "notes": "便签文本/代码展开预览支持拖选复制：左键拖选任意片段，Ctrl+C 或右键复制选中内容，Ctrl+A 全选；Tab、缩进与 CRLF 行尾按原文件字节原样输出。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.5/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.4/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.4/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.5/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.5/TinyIsland.exe"
   ],
-  "sha256": "7eab6427b53c950692d63353895aab2e41d745f8224b4a10d8af081aed553d65",
-  "size": 844800
+  "sha256": "ef7fd50a5663f4c4b53cef079d02f236a41a12e0406d7977f41799f1646451db",
+  "size": 848896
 }
