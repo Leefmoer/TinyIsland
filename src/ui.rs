@@ -24,6 +24,11 @@ pub enum Theme {
     Mecha,
     Wasteland,
     Anime,
+    Vinyl,
+    Washi,
+    Neon,
+    Phosphor,
+    Blueprint,
 }
 
 pub struct ThemeInfo {
@@ -33,12 +38,17 @@ pub struct ThemeInfo {
 }
 
 impl Theme {
-    pub const ALL: [ThemeInfo; 5] = [
+    pub const ALL: [ThemeInfo; 10] = [
         ThemeInfo { theme: Theme::Glass, id: "glass", label: "玻璃" },
         ThemeInfo { theme: Theme::Pixel, id: "pixel", label: "像素手绘" },
         ThemeInfo { theme: Theme::Mecha, id: "mecha", label: "机甲" },
         ThemeInfo { theme: Theme::Wasteland, id: "wasteland", label: "末日废土" },
         ThemeInfo { theme: Theme::Anime, id: "anime", label: "动漫" },
+        ThemeInfo { theme: Theme::Vinyl, id: "vinyl", label: "黑胶唱盘" },
+        ThemeInfo { theme: Theme::Washi, id: "washi", label: "和纸手账" },
+        ThemeInfo { theme: Theme::Neon, id: "neon", label: "霓虹灯箱" },
+        ThemeInfo { theme: Theme::Phosphor, id: "phosphor", label: "磷光终端" },
+        ThemeInfo { theme: Theme::Blueprint, id: "blueprint", label: "蓝图图纸" },
     ];
 
     pub fn from_id(s: &str) -> Theme {
@@ -106,6 +116,66 @@ impl Theme {
                 btn: (255, 249, 252), btn_hover: (255, 228, 242), btn_bd: (255, 170, 208),
                 close_hover: (255, 110, 140), shadow: (230, 170, 205),
                 panel_r: 20, card_r: 14, btn_r: 9, border_w: 2,
+            },
+            Theme::Vinyl => Look {
+                theme: Theme::Vinyl,
+                panel: (18, 18, 21), panel_bd: (78, 64, 54),
+                accent: (238, 118, 62), accent2: (246, 182, 120), accent_bg: (74, 38, 24),
+                on_accent: (24, 16, 12),
+                card: (29, 28, 31), card_hover: (39, 37, 40),
+                card_bd: (70, 62, 54), card_bd_hover: (238, 118, 62),
+                text: (242, 238, 232), sub: (164, 156, 148),
+                btn: (32, 31, 34), btn_hover: (46, 43, 44), btn_bd: (78, 66, 56),
+                close_hover: (152, 54, 44), shadow: (8, 7, 8),
+                panel_r: 22, card_r: 12, btn_r: 9, border_w: 1,
+            },
+            Theme::Washi => Look {
+                theme: Theme::Washi,
+                panel: (248, 244, 234), panel_bd: (214, 202, 182),
+                accent: (186, 62, 48), accent2: (208, 148, 92), accent_bg: (238, 202, 190),
+                on_accent: (255, 252, 246),
+                card: (255, 253, 247), card_hover: (252, 244, 230),
+                card_bd: (224, 212, 192), card_bd_hover: (186, 62, 48),
+                text: (50, 42, 36), sub: (112, 100, 86),
+                btn: (248, 240, 226), btn_hover: (240, 224, 204), btn_bd: (216, 202, 182),
+                close_hover: (240, 206, 198), shadow: (186, 172, 150),
+                panel_r: 8, card_r: 5, btn_r: 4, border_w: 1,
+            },
+            Theme::Neon => Look {
+                theme: Theme::Neon,
+                panel: (20, 12, 32), panel_bd: (128, 54, 110),
+                accent: (255, 84, 156), accent2: (106, 226, 240), accent_bg: (92, 28, 66),
+                on_accent: (24, 8, 20),
+                card: (32, 20, 48), card_hover: (46, 28, 66),
+                card_bd: (90, 56, 104), card_bd_hover: (255, 84, 156),
+                text: (250, 244, 252), sub: (180, 160, 198),
+                btn: (38, 24, 56), btn_hover: (56, 34, 78), btn_bd: (104, 62, 114),
+                close_hover: (150, 34, 64), shadow: (8, 4, 14),
+                panel_r: 16, card_r: 10, btn_r: 8, border_w: 1,
+            },
+            Theme::Phosphor => Look {
+                theme: Theme::Phosphor,
+                panel: (7, 13, 9), panel_bd: (62, 120, 72),
+                accent: (120, 240, 134), accent2: (168, 255, 176), accent_bg: (22, 62, 30),
+                on_accent: (8, 20, 10),
+                card: (12, 22, 15), card_hover: (18, 34, 22),
+                card_bd: (48, 96, 56), card_bd_hover: (120, 240, 134),
+                text: (192, 246, 196), sub: (104, 168, 114),
+                btn: (14, 26, 17), btn_hover: (24, 46, 28), btn_bd: (56, 110, 64),
+                close_hover: (92, 44, 44), shadow: (2, 6, 3),
+                panel_r: 2, card_r: 0, btn_r: 0, border_w: 1,
+            },
+            Theme::Blueprint => Look {
+                theme: Theme::Blueprint,
+                panel: (18, 52, 96), panel_bd: (176, 214, 244),
+                accent: (245, 228, 162), accent2: (148, 208, 246), accent_bg: (42, 90, 140),
+                on_accent: (16, 40, 72),
+                card: (26, 64, 110), card_hover: (36, 78, 128),
+                card_bd: (124, 176, 216), card_bd_hover: (245, 228, 162),
+                text: (242, 248, 255), sub: (176, 210, 240),
+                btn: (30, 70, 118), btn_hover: (44, 88, 140), btn_bd: (130, 180, 218),
+                close_hover: (132, 54, 62), shadow: (10, 28, 56),
+                panel_r: 4, card_r: 2, btn_r: 2, border_w: 1,
             },
         }
     }
@@ -514,23 +584,34 @@ impl Canvas {
         }
     }
 
-    fn in_round_rect(px: i32, py: i32, x: i32, y: i32, w: i32, h: i32, r: i32) -> bool {
-        let rx = px - x;
-        let ry = py - y;
-        if !(0..w).contains(&rx) || !(0..h).contains(&ry) {
-            return false;
-        }
-        if r <= 0 {
-            return true;
-        }
-        let r = r.min(w / 2).min(h / 2);
-        let cx = if rx < r { r } else if rx >= w - r { w - r - 1 } else { return true };
-        let cy = if ry < r { r } else if ry >= h - r { h - r - 1 } else { return true };
-        let dx = rx - cx;
-        let dy = ry - cy;
-        dx * dx + dy * dy <= r * r
+    /// Signed-distance coverage of a rounded rect at pixel (px, py), 0..1.
+    fn round_rect_cov(px: i32, py: i32, x: i32, y: i32, w: i32, h: i32, r: i32) -> f32 {
+        let qx = (px as f32 + 0.5 - (x as f32 + w as f32 * 0.5)).abs() - (w as f32 * 0.5 - r as f32);
+        let qy = (py as f32 + 0.5 - (y as f32 + h as f32 * 0.5)).abs() - (h as f32 * 0.5 - r as f32);
+        let d = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt()
+            + qx.max(qy).min(0.0) - r as f32;
+        (0.5 - d).clamp(0.0, 1.0)
     }
 
+    /// Standard source-over blend of a partially covered pixel.
+    fn blend_cov(&mut self, px: i32, py: i32, c: (u8, u8, u8), a: u8, cov: f32) {
+        if cov <= 0.0 { return; }
+        let i = (py * self.w + px) as usize;
+        let sa = (a as f32 * cov).clamp(0.0, 255.0);
+        let da = self.alpha[i] as f32;
+        let out_a = (sa + da * (1.0 - sa / 255.0)).clamp(0.0, 255.0);
+        if out_a <= 0.0 { return; }
+        let t = sa / out_a;
+        unsafe {
+            let p = self.bits.add(i * 4);
+            *p = (*p as f32 * (1.0 - t) + c.2 as f32 * t).round() as u8;
+            *p.add(1) = (*p.add(1) as f32 * (1.0 - t) + c.1 as f32 * t).round() as u8;
+            *p.add(2) = (*p.add(2) as f32 * (1.0 - t) + c.0 as f32 * t).round() as u8;
+        }
+        self.alpha[i] = out_a.round() as u8;
+    }
+
+    /// Anti-aliased rounded rect with the same signature as the legacy hard-edged version.
     pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: (u8, u8, u8), a: u8) {
         let x0 = x.max(0);
         let y0 = y.max(0);
@@ -556,7 +637,7 @@ impl Canvas {
                     self.alpha[i] = a;
                 }
             } else {
-                // corner rows: straight middle span + rounded ends
+                // Corner rows: full middle span + anti-aliased rounded ends.
                 for px in mid_x0..mid_x1 {
                     let i = base + px as usize;
                     unsafe {
@@ -568,14 +649,12 @@ impl Canvas {
                     self.alpha[i] = a;
                 }
                 for px in x0..mid_x0.min(x1) {
-                    if Self::in_round_rect(px, py, x, y, w, h, r) {
-                        self.set_pixel(px, py, c, a);
-                    }
+                    let cov = Self::round_rect_cov(px, py, x, y, w, h, r);
+                    self.blend_cov(px, py, c, a, cov);
                 }
                 for px in mid_x1.max(x0)..x1 {
-                    if Self::in_round_rect(px, py, x, y, w, h, r) {
-                        self.set_pixel(px, py, c, a);
-                    }
+                    let cov = Self::round_rect_cov(px, py, x, y, w, h, r);
+                    self.blend_cov(px, py, c, a, cov);
                 }
             }
         }
@@ -1334,6 +1413,32 @@ fn icon_button(c: &mut Canvas, look: &Look, x: i32, y: i32, s: i32,
             c.border_round_rect(x, y, s, s, r, fill, 255, bd,
                 if hovered || active { 255 } else { 200 }, bw);
         }
+        Theme::Vinyl | Theme::Washi | Theme::Neon | Theme::Phosphor | Theme::Blueprint => {
+            let bw = scale_px(1, sc).max(1);
+            let rad = match look.theme {
+                Theme::Vinyl => s / 2,
+                Theme::Washi => scale_px(look.btn_r, sc),
+                Theme::Neon => scale_px(look.btn_r, sc),
+                _ => 0,
+            };
+            let (fill, bd) = if is_close && hovered {
+                (look.close_hover, look.close_hover)
+            } else if active {
+                (look.accent, look.accent)
+            } else if hovered {
+                (look.btn_hover, look.accent)
+            } else {
+                (look.btn, look.btn_bd)
+            };
+            if look.theme == Theme::Neon && (hovered || active) {
+                c.rr(x - scale_px(2, sc), y - scale_px(2, sc), s + scale_px(4, sc),
+                    s + scale_px(4, sc), (rad + scale_px(2, sc)).max(1), look.accent, 0.10);
+            }
+            c.border_round_rect(x, y, s, s, rad, fill, 255, bd, 255, bw);
+            if look.theme == Theme::Vinyl && !hovered && !active {
+                c.rect(x + s / 2 - 1, y + s / 2 - 1, 2, 2, look.accent2, 255);
+            }
+        }
     }
     if is_close && hovered {
         look.text
@@ -1401,6 +1506,29 @@ fn draw_chip(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32, h: i32,
             (if active { look.on_accent } else if hovered { look.accent } else { look.sub },
                 if active { win::FW_SEMIBOLD } else { win::FW_NORMAL })
         }
+        Theme::Vinyl | Theme::Washi | Theme::Neon | Theme::Phosphor | Theme::Blueprint => {
+            let r = match look.theme {
+                Theme::Vinyl => h / 2,
+                Theme::Washi => scale_px(look.btn_r, sc),
+                Theme::Neon => scale_px(look.btn_r, sc),
+                _ => 0,
+            };
+            let bw = scale_px(1, sc).max(1);
+            let fill = if active { look.accent } else if hovered { look.btn_hover } else { look.btn };
+            let bd = if active || hovered { look.accent } else { look.btn_bd };
+            if look.theme == Theme::Neon && active {
+                c.rr(x - scale_px(3, sc), y - scale_px(3, sc),
+                    w + scale_px(6, sc), h + scale_px(6, sc), r + scale_px(3, sc),
+                    look.accent, 0.12);
+            }
+            c.border_round_rect(x, y, w, h, r, fill, 255, bd, 255, bw);
+            if look.theme == Theme::Washi && active {
+                c.rect(x + scale_px(6, sc), y + h - scale_px(3, sc),
+                    w - scale_px(12, sc), 1, (140, 40, 30), 255);
+            }
+            (if active { look.on_accent } else if hovered { look.text } else { look.sub },
+                if active { win::FW_SEMIBOLD } else { win::FW_NORMAL })
+        }
     };
     c.text_cy(x + w / 2, y + h / 2, label, fs, weight, fg, 1);
 }
@@ -1466,6 +1594,42 @@ fn card_box(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32, h: i32,
                 let d = scale_px(4, sc).max(2);
                 c.line(sx - d, sy, sx + d, sy, look.accent, 255, 1);
                 c.line(sx, sy - d, sx, sy + d, look.accent, 255, 1);
+            }
+        }
+        Theme::Vinyl | Theme::Washi | Theme::Neon | Theme::Phosphor | Theme::Blueprint => {
+            let r = scale_px(look.card_r, sc);
+            let bw = scale_px(1, sc).max(1);
+            let fill = if hovered { look.card_hover } else { look.card };
+            let bd = if hovered { look.card_bd_hover } else { look.card_bd };
+            if look.theme == Theme::Neon && hovered {
+                c.rr(x - scale_px(3, sc), y - scale_px(3, sc),
+                    w + scale_px(6, sc), h + scale_px(6, sc), r + scale_px(3, sc),
+                    look.accent, 0.10);
+            }
+            c.border_round_rect(x, y, w, h, r, fill, 255, bd, 255, bw);
+            match look.theme {
+                Theme::Vinyl => {
+                    c.rect(x + r + scale_px(6, sc), y + bw,
+                        (w / 3).max(1), 1, (150, 92, 56), 255);
+                }
+                Theme::Washi => {
+                    c.rect(x + bw, y + scale_px(4, sc), scale_px(3, sc).max(2),
+                        (h - scale_px(8, sc)).max(1), look.accent, 255);
+                }
+                Theme::Phosphor => {
+                    if hovered {
+                        c.rect(x + bw, y + scale_px(5, sc), scale_px(2, sc).max(1),
+                            scale_px(12, sc).max(6), look.accent, 255);
+                    }
+                }
+                Theme::Blueprint => {
+                    let tick = scale_px(7, sc).max(3);
+                    c.rect(x + bw, y + bw, tick, 1, look.accent, 255);
+                    c.rect(x + bw, y + bw, 1, tick, look.accent, 255);
+                    c.rect(x + w - bw - tick, y + h - bw - 1, tick, 1, look.accent, 255);
+                    c.rect(x + w - bw - 1, y + h - bw - tick, 1, tick, look.accent, 255);
+                }
+                _ => {}
             }
         }
     }
@@ -1542,6 +1706,40 @@ fn draw_divider(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32, sc: f32) {
                 xx += scale_px(9, sc);
             }
         }
+        Theme::Vinyl => {
+            let seg = (w / 3).max(1);
+            c.rect(x, y, seg, 1, (152, 90, 54), 255);
+            c.rect(x + seg, y, seg, 1, (96, 66, 48), 255);
+            c.rect(x + 2 * seg, y, w - 2 * seg, 1, (64, 54, 46), 255);
+        }
+        Theme::Washi => {
+            let mut xx = x;
+            while xx < x + w {
+                c.rect(xx, y, scale_px(2, sc).max(1), 1, (206, 168, 154), 255);
+                xx += scale_px(7, sc);
+            }
+        }
+        Theme::Neon => {
+            let seg = (w / 4).max(1);
+            c.rect(x, y, seg, 1, (72, 38, 78), 255);
+            c.rect(x + seg, y, seg, 1, (190, 76, 138), 255);
+            c.rect(x + 2 * seg, y, seg, 1, (120, 60, 130), 255);
+            c.rect(x + 3 * seg, y, w - 3 * seg, 1, (72, 38, 78), 255);
+        }
+        Theme::Phosphor => {
+            let mut xx = x;
+            while xx < x + w {
+                c.rect(xx, y, scale_px(5, sc).max(2), 1, (58, 118, 66), 255);
+                xx += scale_px(9, sc);
+            }
+        }
+        Theme::Blueprint => {
+            let mut xx = x;
+            while xx < x + w {
+                c.rect(xx, y, scale_px(10, sc).max(4), 1, (176, 214, 244), 255);
+                xx += scale_px(16, sc);
+            }
+        }
     }
 }
 
@@ -1574,6 +1772,31 @@ fn header_ornament(c: &mut Canvas, look: &Look, w: i32, sc: f32) {
             c.line(cx + d, cy, cx, cy + d, look.accent2, 255, t);
             c.line(cx, cy + d, cx - d, cy, look.accent2, 255, t);
             c.rect(cx - t, cy - t, t * 2, t * 2, look.accent, 255);
+        }
+        Theme::Vinyl => {
+            let rad = scale_px(5, sc).max(3);
+            c.border_round_rect(cx - rad, cy - rad, rad * 2 + 1, rad * 2 + 1,
+                rad, look.accent, 255, (46, 40, 38), 255, 1);
+            c.rect(cx, cy, 1, 1, look.accent2, 255);
+        }
+        Theme::Washi => {
+            let d = scale_px(7, sc).max(4);
+            c.rect(cx - d / 2, cy - d / 2, d, d, look.accent, 255);
+            c.rect(cx - d / 2 + 1, cy - d / 2 + 1, d - 2, d - 2, look.panel, 255);
+        }
+        Theme::Neon => {
+            let d = scale_px(4, sc).max(2);
+            c.border_round_rect(cx - d / 2, cy - d / 2, d, d, d / 2,
+                look.accent, 255, (140, 60, 104), 255, 1);
+        }
+        Theme::Phosphor => {
+            let d = scale_px(4, sc).max(2);
+            c.rect(cx - d / 2, cy - d / 2, d, d, look.accent, 255);
+        }
+        Theme::Blueprint => {
+            let d = scale_px(5, sc).max(3);
+            c.rect(cx - d, cy, d * 2 + 1, 1, look.accent, 255);
+            c.rect(cx, cy - d, 1, d * 2 + 1, look.accent, 255);
         }
         _ => {}
     }
@@ -1708,6 +1931,112 @@ fn draw_panel(c: &mut Canvas, w: i32, h: i32, look: &Look, sc: f32) {
             c.rr(r + scale_px(6, sc), gy, w - 2 * r - scale_px(12, sc),
                 scale_px(6, sc).max(3), scale_px(3, sc), (255, 255, 255), 0.55);
         }
+        Theme::Vinyl => {
+            c.border_round_rect(1, 0, w - 2, h, r, look.panel, 255, look.panel_bd, 255, 1);
+            c.rr(r, 1, w - 2 * r, scale_px(7, sc).max(3), scale_px(3, sc),
+                (255, 198, 148), 0.06);
+            // copper reflection fading along the top edge
+            let lx = r + scale_px(8, sc);
+            let lw = (w - 2 * r - scale_px(16, sc)).max(0);
+            let s1 = lw / 4;
+            c.rect(lx, 1, s1, 1, (176, 96, 54), 255);
+            c.rect(lx + s1, 1, s1, 1, (122, 74, 48), 255);
+            c.rect(lx + 2 * s1, 1, s1, 1, (86, 60, 44), 255);
+            // faint concentric record grooves on the right, low contrast
+            let cx = w - scale_px(6, sc);
+            let cy = h / 2;
+            let base_r = (h as f32 * 0.36).min(scale_px(96, sc) as f32).max(24.0);
+            for k in 0..3 {
+                let rad = base_r - k as f32 * scale_px(9, sc) as f32;
+                if rad < 12.0 { break; }
+                let segs = 18;
+                for j in 0..segs {
+                    let a0 = 2.2 + 1.9 * j as f32 / segs as f32;
+                    let a1 = 2.2 + 1.9 * (j + 1) as f32 / segs as f32;
+                    let x0 = cx + (rad * a0.cos()) as i32;
+                    let y0 = cy + (rad * a0.sin()) as i32;
+                    let x1 = cx + (rad * a1.cos()) as i32;
+                    let y1 = cy + (rad * a1.sin()) as i32;
+                    let pad = scale_px(8, sc);
+                    if y0 > pad && y0 < h - pad && y1 > pad && y1 < h - pad
+                        && x0 > r + pad && x0 < w - r - pad
+                        && x1 > r + pad && x1 < w - r - pad
+                    {
+                        c.line(x0, y0, x1, y1, (62, 54, 48), 255, 1);
+                    }
+                }
+            }
+        }
+        Theme::Washi => {
+            c.border_round_rect(1, 0, w - 2, h, r, look.panel, 255, look.panel_bd, 255, 1);
+            let lx = r + scale_px(6, sc);
+            let lw = (w - 2 * r - scale_px(12, sc)).max(0);
+            let step = scale_px(28, sc).max(18);
+            let mut yy = step;
+            while yy < h - scale_px(6, sc) {
+                c.rect(lx, yy, lw, 1, (241, 235, 223), 255);
+                yy += step;
+            }
+            c.rect(lx, scale_px(3, sc).max(2), lw, scale_px(2, sc).max(1), look.accent, 255);
+            c.rr(r, 1, w - 2 * r, scale_px(5, sc).max(2), scale_px(2, sc), (255, 255, 255), 0.35);
+        }
+        Theme::Neon => {
+            c.border_round_rect(1, 0, w - 2, h, r, look.panel, 255, look.panel_bd, 255, 1);
+            let rad = (h as f32 * 0.20).min(w as f32 * 0.10).max(18.0);
+            let cy = rad + scale_px(3, sc) as f32;
+            let lcx = r as f32 + rad + scale_px(2, sc) as f32;
+            let rcx = w as f32 - r as f32 - rad - scale_px(2, sc) as f32;
+            if lcx < rcx {
+                c.glow(lcx, cy, rad, (255, 84, 156), 0.16);
+                c.glow(rcx, cy, rad, (106, 226, 240), 0.13);
+            }
+            let tl = (w / 3).max(scale_px(40, sc));
+            let tx = (w - tl) / 2;
+            let ty = scale_px(3, sc).max(2);
+            c.rect(tx + tl / 4, ty, tl / 2, 1, (255, 130, 186), 255);
+            c.rect(tx, ty, tl / 4, 1, (132, 56, 96), 255);
+            c.rect(tx + tl * 3 / 4, ty, tl - tl * 3 / 4, 1, (96, 62, 124), 255);
+        }
+        Theme::Phosphor => {
+            c.border_round_rect(1, 0, w - 2, h, r, look.panel, 255, look.panel_bd, 255, 1);
+            let lx = r + scale_px(4, sc);
+            let lw = (w - 2 * r - scale_px(8, sc)).max(0);
+            let step = scale_px(3, sc).max(2);
+            let mut yy = step;
+            while yy < h - scale_px(2, sc) {
+                c.rect(lx, yy, lw, 1, (10, 20, 12), 255);
+                yy += step;
+            }
+            let rad = (h as f32 * 0.18).min(scale_px(64, sc) as f32).max(18.0);
+            c.glow(w as f32 * 0.5, rad + scale_px(4, sc) as f32, rad,
+                (120, 240, 134), 0.08);
+        }
+        Theme::Blueprint => {
+            c.border_round_rect(1, 0, w - 2, h, r, look.panel, 255, look.panel_bd, 255, 1);
+            let step = scale_px(28, sc).max(16);
+            let gx0 = r + scale_px(6, sc);
+            let gx1 = w - r - scale_px(6, sc);
+            let gy0 = scale_px(4, sc).max(2);
+            let mut xx = gx0;
+            while xx < gx1 {
+                c.rect(xx, gy0, 1, h - 2 * gy0, (28, 66, 112), 255);
+                xx += step;
+            }
+            let mut yy = step;
+            while yy < h - gy0 {
+                c.rect(gx0, yy, (gx1 - gx0).max(0), 1, (28, 66, 112), 255);
+                yy += step;
+            }
+            let fx = r + scale_px(5, sc);
+            let fw = w - 2 * r - scale_px(10, sc);
+            let fh = h - 2 * gy0;
+            let fy2 = gy0 + fh - 1;
+            let tick = scale_px(8, sc).max(4);
+            c.rect(fx, gy0, tick, 1, (176, 214, 244), 255);
+            c.rect(fx + fw - tick, gy0, tick, 1, (176, 214, 244), 255);
+            c.rect(fx, fy2, tick, 1, (176, 214, 244), 255);
+            c.rect(fx + fw - tick, fy2, tick, 1, (176, 214, 244), 255);
+        }
     }
 }
 
@@ -1756,7 +2085,15 @@ fn draw_collapsed(c: &mut Canvas, look: &Look, sc: f32) {
         }
         return;
     }
-    let base = if look.theme == Theme::Anime { (255, 214, 234) } else { (40, 50, 70) };
+    let base = match look.theme {
+        Theme::Anime => (255, 214, 234),
+        Theme::Vinyl => look.card,
+        Theme::Washi => (224, 208, 190),
+        Theme::Neon => look.card,
+        Theme::Phosphor => (16, 40, 22),
+        Theme::Blueprint => (28, 74, 126),
+        _ => (40, 50, 70),
+    };
     for x in pad..(w - pad) {
         let t = (x - pad) as f32 / ((w - 2 * pad) as f32);
         let edge = (t.min(1.0 - t) * 6.0).clamp(0.0, 1.0);
@@ -1937,13 +2274,15 @@ fn draw_sites(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
         let fav = input.favicons.get(idx).copied().unwrap_or(0);
         if fav != 0 {
             // Anti-aliased rounded backdrop; the icon itself is smoothly resampled.
-            let tr = if look.theme == Theme::Pixel { 0 } else { scale_px(8, sc) };
+            let tr = if matches!(look.theme,
+                Theme::Pixel | Theme::Phosphor | Theme::Blueprint) { 0 } else { scale_px(8, sc) };
             c.rr(bx, by, badge, badge, tr, (255, 255, 255), 0.94);
             let inset = if compact { scale_px(2, sc) } else { scale_px(3, sc) };
             c.icon(bx + inset, by + inset, fav, badge - 2 * inset);
         } else {
             let ch = input.websites[idx].name.chars().next().unwrap_or('?');
-            let tr = if look.theme == Theme::Pixel || look.theme == Theme::Mecha {
+            let tr = if matches!(look.theme,
+                Theme::Pixel | Theme::Mecha | Theme::Phosphor | Theme::Blueprint) {
                 0
             } else {
                 scale_px(10, sc)
@@ -2001,7 +2340,8 @@ fn draw_sites(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
         let bx = gx + if compact { scale_px(12, sc) } else { scale_px(14, sc) };
         let by = if compact { gy + (gh - badge) / 2 } else { gy + scale_px(14, sc) };
         if d.icon != 0 {
-            let tr = if look.theme == Theme::Pixel { 0 } else { scale_px(8, sc) };
+            let tr = if matches!(look.theme,
+                Theme::Pixel | Theme::Phosphor | Theme::Blueprint) { 0 } else { scale_px(8, sc) };
             c.rr(bx, by, badge, badge, tr, (255, 255, 255), 0.94);
             let inset = if compact { scale_px(2, sc) } else { scale_px(3, sc) };
             c.icon(bx + inset, by + inset, d.icon, badge - 2 * inset);

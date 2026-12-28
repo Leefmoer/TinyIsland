@@ -1,11 +1,11 @@
 {
-  "version": "0.3.2",
-  "notes": "设置新增「便签」页与「任意标签粘贴到便签」开关（默认关闭）：开启后灵动岛展开时不管在哪个标签，鼠标停在岛上按 Ctrl+V 都会把剪贴板内容存为便签并自动跳到便签页；点击齿轮也会进入对应的设置页。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.2/TinyIsland.exe",
+  "version": "0.3.3",
+  "notes": "常规设置新增「全屏时隐藏」（默认开启）；外观新增 5 套原创主题（黑胶唱盘 / 和纸手账 / 霓虹灯箱 / 磷光终端 / 蓝图图纸，共 10 套）；圆角改用覆盖率抗锯齿，边缘更平滑；网站直达与桌面图标的「全部」标签改为汇总显示所有分类内容，不再作为独立分类。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.3/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.2/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.2/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.3/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.3/TinyIsland.exe"
   ],
-  "sha256": "4915b8a7df99451a9b64cb36ec1afb79781a8ab035e2d989edc7c5ed0c3c481c",
-  "size": 825344
+  "sha256": "a1d6a3a80d49cbb74e64557172911da5b0b01df15e74975ba4894698996b6e0a",
+  "size": 844288
 }

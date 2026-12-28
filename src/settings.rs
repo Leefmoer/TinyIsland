@@ -54,6 +54,8 @@ enum Act {
     /// Feature tab visibility (0 网站直达, 1 桌面图标, 2 待办, 3 便签): click toggles.
     FeatureTab(usize),
     HoverTab(bool),
+    /// Hide the island while a fullscreen app is in the foreground.
+    HideOnFullscreen(bool),
     /// Start TinyIsland with Windows (HKCU Run key).
     Autostart(bool),
     /// Play a system sound together with the to-do reminder popup.
@@ -402,7 +404,7 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
 
     // ---- 功能标签 ----
     let c1y = y0;
-    let c1h = p(124);
+    let c1h = p(100);
     draw_card(c, cx0, c1y, w, c1h, p(14));
     card_icon(c, cx0 + p(34), c1y + p(34), p(17), 0xE71D);
     c.text(tx, c1y + p(13), "功能标签", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
@@ -413,21 +415,21 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
         let inner_w = w - p(32);
         let cw = (inner_w - gap * 3) / 4;
         let chh = p(32);
-        let cy = c1y + p(74);
+        let by = c1y + p(56);
         for i in 0..4usize {
             let act = Act::FeatureTab(i);
             let on = v.work.feature_enabled(i);
             let bx = cx0 + p(16) + i as i32 * (cw + gap);
             let label = format!("{} · {}", names[i], if on { "显示" } else { "隐藏" });
-            draw_btn(c, bx, cy, cw, chh, p(8), &label, fs(11), Kind::Seg,
+            draw_btn(c, bx, by, cw, chh, p(8), &label, fs(11), Kind::Seg,
                 v.hot.as_ref() == Some(&act), on, v.press.as_ref() == Some(&act));
-            out.hit(bx, cy, cw, chh, act);
+            out.hit(bx, by, cw, chh, act);
         }
     }
 
     // ---- 鼠标悬浮切换标签 ----
-    let c2y = c1y + c1h + p(10);
-    let c2h = p(68);
+    let c2y = c1y + c1h + p(8);
+    let c2h = p(60);
     draw_card(c, cx0, c2y, w, c2h, p(14));
     card_icon(c, cx0 + p(34), c2y + c2h / 2, p(17), 0xE72C);
     c.text(tx, c2y + p(13), "鼠标悬浮切换标签", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
@@ -437,19 +439,19 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
         ("关闭", Act::HoverTab(false), !v.work.hover_switch_tab));
 
     // ---- 鼠标靠近触发展开 ----
-    let c3y = c2y + c2h + p(10);
-    let c3h = p(126);
+    let c3y = c2y + c2h + p(8);
+    let c3h = p(118);
     draw_card(c, cx0, c3y, w, c3h, p(14));
     card_icon(c, cx0 + p(34), c3y + p(34), p(17), 0xE7C9);
     c.text(tx, c3y + p(13), "鼠标靠近触发展开", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
     c.text(tx, c3y + p(35), "缩起时，光标进入灵动岛外围多少像素内自动展开（0 = 只有贴到顶部细条上才展开）",
         fs(11), win::FW_NORMAL, C_MUTED, 0);
-    out.slider_prox = paint_slider(c, v, out, cx0 + p(16), c3y + p(62), w - p(32),
+    out.slider_prox = paint_slider(c, v, out, cx0 + p(16), c3y + p(58), w - p(32),
         "靠近触发距离", v.work.hover_expand_px, config::PROX_MIN, config::PROX_MAX, "px", Act::SliderProx);
 
     // ---- 自动收回延迟 ----
-    let c4y = c3y + c3h + p(10);
-    let c4h = p(118);
+    let c4y = c3y + c3h + p(8);
+    let c4h = p(108);
     draw_card(c, cx0, c4y, w, c4h, p(14));
     card_icon(c, cx0 + p(34), c4y + p(34), p(17), 0xE916);
     c.text(tx, c4y + p(13), "鼠标移出后自动收回延迟", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
@@ -463,7 +465,7 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
         out.fields.push((F_DELAY, (fx, fy, fw, fh)));
         c.text_cy(fx + fw + p(8), fy + fh / 2, "毫秒", fs(11), win::FW_NORMAL, C_SUB, 0);
     }
-    let py = c4y + p(72);
+    let py = c4y + p(64);
     let mut px = cx0 + p(16);
     for preset in [150u32, 280, 450, 800] {
         let act = Act::Preset(preset);
@@ -475,14 +477,26 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
         px += cw + p(7);
     }
 
-    // ---- 开机自启动 ----
-    let c5y = c4y + c4h + p(10);
+    // ---- 全屏时隐藏 ----
+    let c5y = c4y + c4h + p(8);
     let c5h = p(64);
     draw_card(c, cx0, c5y, w, c5h, p(14));
-    card_icon(c, cx0 + p(34), c5y + c5h / 2, p(17), 0xE7E8);
-    c.text(tx, c5y + p(12), "开机自启动", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
-    c.text(tx, c5y + p(33), "登录 Windows 后自动启动灵动岛", fs(11), win::FW_NORMAL, C_MUTED, 0);
+    card_icon(c, cx0 + p(34), c5y + c5h / 2, p(17), 0xE740);
+    c.text(tx, c5y + p(12), "全屏时隐藏", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c5y + p(33), "全屏看视频或玩游戏时自动隐藏灵动岛，退出全屏后恢复",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
     seg_pair(c, v, out, ir, c5y + c5h / 2, k,
+        ("开启", Act::HideOnFullscreen(true), v.work.hide_on_fullscreen),
+        ("关闭", Act::HideOnFullscreen(false), !v.work.hide_on_fullscreen));
+
+    // ---- 开机自启动 ----
+    let c6y = c5y + c5h + p(8);
+    let c6h = p(64);
+    draw_card(c, cx0, c6y, w, c6h, p(14));
+    card_icon(c, cx0 + p(34), c6y + c6h / 2, p(17), 0xE7E8);
+    c.text(tx, c6y + p(12), "开机自启动", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c6y + p(33), "登录 Windows 后自动启动灵动岛", fs(11), win::FW_NORMAL, C_MUTED, 0);
+    seg_pair(c, v, out, ir, c6y + c6h / 2, k,
         ("开启", Act::Autostart(true), v.work.autostart),
         ("关闭", Act::Autostart(false), !v.work.autostart));
 }
@@ -498,7 +512,7 @@ fn paint_look(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: i
 
     // ---- 外观风格 ----
     let c1y = y0;
-    let c1h = p(158);
+    let c1h = p(236);
     draw_card(c, cx0, c1y, w, c1h, p(14));
     card_icon(c, cx0 + p(34), c1y + p(34), p(17), 0xE790);
     c.text(tx, c1y + p(13), "外观风格", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
@@ -508,12 +522,16 @@ fn paint_look(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: i
         let inner_r = cx1 - p(16);
         let inner_w = inner_r - inner_l;
         let gap_t = p(8);
-        let n = Theme::ALL.len() as i32;
-        let chip_w = (inner_w - gap_t * (n - 1)) / n;
-        let chip_h = p(68);
-        let chip_y = c1y + p(76);
+        let cols = 5;
+        let chip_w = (inner_w - gap_t * (cols - 1)) / cols;
+        let chip_h = p(66);
+        let row_gap = p(8);
+        let chip_y0 = c1y + p(72);
         for (i, info) in Theme::ALL.iter().enumerate() {
-            let cx = inner_l + i as i32 * (chip_w + gap_t);
+            let row = (i as i32) / cols;
+            let col = (i as i32) % cols;
+            let cx = inner_l + col * (chip_w + gap_t);
+            let chip_y = chip_y0 + row * (chip_h + row_gap);
             let act = Act::ThemePick(i);
             let sel = v.work.theme == info.id;
             let hot = v.hot.as_ref() == Some(&act);
@@ -1111,6 +1129,11 @@ unsafe fn exec(st: &mut State, act: Act) {
         }
         Act::HoverTab(on) => {
             st.work.hover_switch_tab = on;
+            preview_changed(st);
+            invalidate(st);
+        }
+        Act::HideOnFullscreen(on) => {
+            st.work.hide_on_fullscreen = on;
             preview_changed(st);
             invalidate(st);
         }
@@ -2041,6 +2064,7 @@ mod preview_tests {
             let navs = count(&|a| matches!(a, Act::Page(_)));
             let has_all = count(&|a| matches!(a, Act::AllTab(_)));
             let has_hover = count(&|a| matches!(a, Act::HoverTab(_)));
+            let has_fullscreen = count(&|a| matches!(a, Act::HideOnFullscreen(_)));
             let has_autostart = count(&|a| matches!(a, Act::Autostart(_)));
             let has_cols = count(&|a| matches!(a, Act::IconCols(_)));
             let has_cut = count(&|a| matches!(a, Act::CutOnDrop(_)));
@@ -2066,6 +2090,7 @@ mod preview_tests {
                 PAGE_GENERAL => {
                     assert_eq!(has_features, 4, "常规页应有 4 个功能标签开关");
                     assert_eq!(has_hover, 2, "常规页应有「鼠标悬浮切换标签」开关");
+                    assert_eq!(has_fullscreen, 2, "常规页应有「全屏时隐藏」开关");
                     assert_eq!(has_autostart, 2, "常规页应有「开机自启动」开关");
                     assert_eq!(has_presets, 4, "常规页应有 4 个延迟预设");
                     assert_eq!(has_prox, 1, "常规页应有「靠近触发展开」滑块");
@@ -2074,20 +2099,20 @@ mod preview_tests {
                         && has_themes == 0 && has_rows == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_LOOK => {
-                    assert_eq!(has_themes, 5, "外观页应有 5 套主题");
+                    assert_eq!(has_themes, 10, "外观页应有 10 套主题");
                     assert_eq!(has_sliders, 2, "外观页应有宽高两根滑块");
                     assert_eq!(has_prox, 0);
                     assert_eq!(has_reset, 1);
                     assert!(field_ids.is_empty());
                     assert!(has_all == 0 && has_site_all == 0 && has_features == 0 && has_hover == 0
-                        && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
+                        && has_fullscreen == 0 && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_SITES => {
                     assert_eq!(has_site_all, 2, "网站直达页应有「显示全部标签页」开关");
                     assert_eq!(has_rows, 7, "网格布局应有 3 档行 × 4 档列");
                     assert_eq!(field_ids, vec![F_SITE_NAME, F_SITE_URL, F_SITE_ICON]);
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_hover == 0
-                        && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
+                        && has_fullscreen == 0 && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_ICONS => {
                     assert_eq!(has_all, 2, "桌面图标页应有「显示全部标签页」开关");
@@ -2095,7 +2120,7 @@ mod preview_tests {
                     assert_eq!(has_cut, 2, "桌面图标页应有拖入收纳 开启/关闭 两档");
                     assert!(field_ids.is_empty(), "桌面图标页不该再有输入框");
                     assert!(has_site_all == 0 && has_features == 0 && has_hover == 0
-                        && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
+                        && has_fullscreen == 0 && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_TODOS => {
                     assert_eq!(has_sound, 2, "待办页应有「弹窗提醒响铃」开关");
@@ -2106,15 +2131,15 @@ mod preview_tests {
                     assert_eq!(has_global_at_due, 2, "待办页应有「到时间提醒」全局开关");
                     assert!(field_ids.is_empty(), "待办页应为纯选项，不含输入框");
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
-                        && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_autostart == 0
-                        && has_features == 0 && has_paste_any == 0);
+                        && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_fullscreen == 0
+                        && has_autostart == 0 && has_features == 0 && has_paste_any == 0);
                 }
                 PAGE_NOTES => {
                     assert_eq!(has_paste_any, 2, "便签页应有「任意标签粘贴到便签」开启/关闭两档");
                     assert_eq!(field_ids, vec![], "便签页应为纯选项，不含输入框");
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
-                        && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_autostart == 0
-                        && has_features == 0 && todo_only == 0);
+                        && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_fullscreen == 0
+                        && has_autostart == 0 && has_features == 0 && todo_only == 0);
                 }
                 _ => unreachable!(),
             }

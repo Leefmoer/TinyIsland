@@ -173,7 +173,7 @@ fn config_path() -> PathBuf {
 /// Cheap signature of "which tab / which item paths are currently loaded".
 fn icon_sig_of(cfg: &Config, icon_tab: usize) -> String {
     let tab = cfg.visible_icon_tab(icon_tab);
-    let paths = cfg.tabs.get(tab).map(|t| t.items.join("\u{1}")).unwrap_or_default();
+    let paths = cfg.icon_paths_for_tab(icon_tab).join("\u{1}");
     format!("{}|{}", tab, paths)
 }
 
@@ -185,10 +185,8 @@ unsafe fn reload_icons(app: &mut App) {
         }
     }
     app.icon_tab = app.cfg.visible_icon_tab(app.icon_tab);
-    let paths = app.cfg.tabs.get(app.icon_tab)
-        .map(|t| t.items.as_slice())
-        .unwrap_or(&[]);
-    for item in desktop::items_from_config(paths) {
+    let paths = app.cfg.icon_paths_for_tab(app.icon_tab);
+    for item in desktop::items_from_config(&paths) {
         let icon = desktop::icon_for(&item.path);
         app.icons.push(IconView { item, icon });
     }
@@ -294,7 +292,7 @@ unsafe fn redraw(app: &mut App) {
                 DragKind::Site => {
                     let cur = app.cfg.visible_site_tab(app.site_tab);
                     match app.cfg.websites.get(d.from_idx) {
-                        Some(w) if app.cfg.site_tab_index(w) == cur => Some(d.from_idx),
+                        Some(w) if cur == 0 || app.cfg.site_tab_index(w) == cur => Some(d.from_idx),
                         _ => None,
                     }
                 }
@@ -521,6 +519,12 @@ unsafe fn is_desktop_layer(hwnd: HWND) -> bool {
         h = parent;
     }
     false
+}
+
+/// Whether the island should hide right now: only when a fullscreen app is in
+/// front AND the user kept the 「全屏时隐藏」 switch on.
+fn should_hide_for_fullscreen(is_fullscreen: bool, hide_on_fullscreen: bool) -> bool {
+    is_fullscreen && hide_on_fullscreen
 }
 
 unsafe fn is_fullscreen_now(self_hwnd: HWND) -> bool {
@@ -1489,7 +1493,11 @@ unsafe fn finish_reorder(app: &mut App, x: i32, y: i32) {
         }
         Some(Action::DesktopItem(k)) => {
             if cur_tab == d.from_tab {
-                move_icon_item(app, d.from_idx, k);
+                if cur_tab == 0 {
+                    app.cfg.move_icon_entry_to_slot(&d.path, k);
+                } else {
+                    move_icon_item(app, d.from_idx, k);
+                }
             } else {
                 // Another tab's page: insert at the hovered card's slot.
                 move_item_to_tab(app, &d.path, d.from_tab, cur_tab, Some(k));
@@ -1508,7 +1516,11 @@ unsafe fn finish_reorder(app: &mut App, x: i32, y: i32) {
                 // Dropped somewhere on another tab's page: append to it.
                 move_item_to_tab(app, &d.path, d.from_tab, cur_tab, None);
             } else if let Some(k) = d.target {
-                move_icon_item(app, d.from_idx, k);
+                if cur_tab == 0 {
+                    app.cfg.move_icon_entry_to_slot(&d.path, k);
+                } else {
+                    move_icon_item(app, d.from_idx, k);
+                }
             }
         }
     }
@@ -1603,10 +1615,12 @@ unsafe fn item_context_menu(app: &mut App, idx: usize, x: i32, y: i32) {
     if cmd == MENU_ITEM_RESTORE {
         let _ = restore_item(app_mut(), &stored);
     } else if cmd == MENU_ITEM_DEL {
-        let tab = app.cfg.visible_icon_tab(app.icon_tab);
-        if let Some(tab) = app.cfg.tabs.get_mut(tab) {
-            if idx < tab.items.len() {
-                tab.items.remove(idx);
+        let entries = app.cfg.all_icon_entries(app.icon_tab);
+        if let Some((ti, ii, _)) = entries.get(idx).cloned() {
+            if let Some(tab) = app.cfg.tabs.get_mut(ti) {
+                if ii < tab.items.len() {
+                    tab.items.remove(ii);
+                }
             }
         }
         save_cfg(app);
@@ -2411,7 +2425,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             match wparam as UINT {
                 TIMER_FULLSCREEN => {
                     let fs = is_fullscreen_now(hwnd);
-                    if fs && !app.fullscreen_hidden {
+                    // 「全屏时隐藏」 off = never hide, and un-hide right away if it
+                    // was already hidden when the user turned the switch off.
+                    let want_hide = should_hide_for_fullscreen(fs, app.cfg.hide_on_fullscreen);
+                    if want_hide && !app.fullscreen_hidden {
                         app.fullscreen_hidden = true;
                         app.expanded = false;
                         app.prox_armed = false;
@@ -2419,7 +2436,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                         set_window_active(app, false);
                         win::KillTimer(hwnd, TIMER_COLLAPSE);
                         win::ShowWindow(hwnd, win::SW_HIDE);
-                    } else if !fs && app.fullscreen_hidden {
+                    } else if !want_hide && app.fullscreen_hidden {
                         app.fullscreen_hidden = false;
                         app.hover = None;
                         redraw(app);
@@ -2706,6 +2723,19 @@ mod tests {
         for c in ["Chrome_WidgetWin_1", "ApplicationFrameWindow", "UnityWndClass", "TinyIslandClass", ""] {
             assert!(!is_desktop_surface_class(c), "{c}");
         }
+    }
+
+    #[test]
+    fn fullscreen_hide_follows_switch_and_defaults_on() {
+        assert!(should_hide_for_fullscreen(true, true));
+        assert!(!should_hide_for_fullscreen(false, true));
+        assert!(!should_hide_for_fullscreen(true, false), "switch off: fullscreen never hides the island");
+        assert!(!should_hide_for_fullscreen(false, false));
+        let c = Config::default();
+        assert!(c.hide_on_fullscreen, "全屏时隐藏默认开启");
+        // A legacy config without the field also keeps hiding on fullscreen.
+        let old = config::parse_config(r#"{ "websites": [], "tabs": [], "moved": [] }"#).unwrap();
+        assert!(old.hide_on_fullscreen);
     }
 
     #[test]

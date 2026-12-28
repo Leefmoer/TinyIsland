@@ -196,6 +196,67 @@ pub(crate) fn draw_panel_bg(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32,
             c.rr(x + w - r - s(6, sc), y + s(8, sc), d, d, d / 2, (255, 196, 224), 0.80);
             c.rr(x + s(9, sc), y + h - s(13, sc), d, d, d / 2, (196, 218, 255), 0.80);
         }
+        Theme::Vinyl => {
+            let r = s(14, sc);
+            c.shadow_a(x, y, w, h, r, (0, 0, 0), 0.55, s(16, sc));
+            c.rr_a(x, y, w, h, r, look.panel_bd, 1.0);
+            c.rr_a(x + 1, y + 1, w - 2, h - 2, (r - 1).max(0), look.panel, 1.0);
+            c.rr(x + r, y + 1, w - 2 * r, s(5, sc), s(2, sc), (255, 198, 148), 0.06);
+            c.rect(x + r + s(6, sc), y + 1, (w / 4).max(1), 1, (176, 96, 54), 255);
+        }
+        Theme::Washi => {
+            let r = s(6, sc);
+            c.shadow_a(x, y, w, h, r, look.shadow, 0.42, s(12, sc));
+            c.rr_a(x, y, w, h, r, look.panel_bd, 1.0);
+            c.rr_a(x + 1, y + 1, w - 2, h - 2, (r - 1).max(0), look.panel, 1.0);
+            let step = s(28, sc).max(18);
+            let mut yy = y + step;
+            while yy < y + h - s(4, sc) {
+                c.rect(x + r + s(4, sc), yy, (w - 2 * r - s(8, sc)).max(0), 1, (241, 235, 223), 255);
+                yy += step;
+            }
+            c.rect(x + r + s(6, sc), y + s(3, sc), (w - 2 * r - s(12, sc)).max(0),
+                s(2, sc).max(1), look.accent, 255);
+        }
+        Theme::Neon => {
+            let r = s(12, sc);
+            c.shadow_a(x, y, w, h, r, look.accent, 0.30, s(18, sc));
+            c.rr_a(x, y, w, h, r, look.panel_bd, 1.0);
+            c.rr_a(x + 1, y + 1, w - 2, h - 2, (r - 1).max(0), look.panel, 1.0);
+            let tl = (w / 3).max(s(30, sc));
+            let tx = x + (w - tl) / 2;
+            c.rect(tx + tl / 4, y + s(3, sc).max(2), tl / 2, 1, (255, 130, 186), 255);
+            c.rect(tx, y + s(3, sc).max(2), tl / 4, 1, (132, 56, 96), 255);
+        }
+        Theme::Phosphor => {
+            let r = s(2, sc);
+            c.shadow_a(x, y, w, h, r, (0, 0, 0), 0.55, s(12, sc));
+            c.rr_a(x, y, w, h, r, look.panel_bd, 1.0);
+            c.rr_a(x + 1, y + 1, w - 2, h - 2, (r - 1).max(0), look.panel, 1.0);
+            let step = s(3, sc).max(2);
+            let mut yy = y + step;
+            while yy < y + h - s(2, sc) {
+                c.rect(x + r + s(3, sc), yy, (w - 2 * r - s(6, sc)).max(0), 1, (10, 20, 12), 255);
+                yy += step;
+            }
+        }
+        Theme::Blueprint => {
+            let r = s(3, sc);
+            c.shadow_a(x, y, w, h, r, (10, 28, 56), 0.50, s(14, sc));
+            c.rr_a(x, y, w, h, r, look.panel_bd, 1.0);
+            c.rr_a(x + 1, y + 1, w - 2, h - 2, (r - 1).max(0), look.panel, 1.0);
+            let step = s(28, sc).max(16);
+            let mut xx = x + r + s(6, sc);
+            while xx < x + w - r - s(6, sc) {
+                c.rect(xx, y + s(4, sc).max(2), 1, h - s(8, sc).max(4), (28, 66, 112), 255);
+                xx += step;
+            }
+            let tick = s(8, sc).max(4);
+            let fx = x + r + s(5, sc);
+            let fy = y + s(4, sc).max(2);
+            c.rect(fx, fy, tick, 1, (176, 214, 244), 255);
+            c.rect(fx + w - 2 * r - s(10, sc) - tick, fy, tick, 1, (176, 214, 244), 255);
+        }
     }
 }
 
@@ -245,6 +306,39 @@ fn draw_sep(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32, sc: f32) {
             while xx + d <= x + w {
                 c.rr(xx, y - d / 2, d, d, d / 2, look.card_bd, 1.0);
                 xx += s(9, sc);
+            }
+        }
+        Theme::Vinyl => {
+            let seg = (w / 3).max(1);
+            c.rect(x, y, seg, 1, (152, 90, 54), 255);
+            c.rect(x + seg, y, seg, 1, (96, 66, 48), 255);
+            c.rect(x + 2 * seg, y, w - 2 * seg, 1, (64, 54, 46), 255);
+        }
+        Theme::Washi => {
+            let mut xx = x;
+            while xx < x + w {
+                c.rect(xx, y, s(2, sc).max(1), 1, (206, 168, 154), 255);
+                xx += s(7, sc);
+            }
+        }
+        Theme::Neon => {
+            let seg = (w / 4).max(1);
+            c.rect(x, y, seg, 1, (72, 38, 78), 255);
+            c.rect(x + seg, y, seg, 1, (190, 76, 138), 255);
+            c.rect(x + 2 * seg, y, seg, 1, (120, 60, 130), 255);
+        }
+        Theme::Phosphor => {
+            let mut xx = x;
+            while xx < x + w {
+                c.rect(xx, y, s(5, sc).max(2), 1, (58, 118, 66), 255);
+                xx += s(9, sc);
+            }
+        }
+        Theme::Blueprint => {
+            let mut xx = x;
+            while xx < x + w {
+                c.rect(xx, y, s(10, sc).max(4), 1, (176, 214, 244), 255);
+                xx += s(16, sc);
             }
         }
     }
@@ -324,6 +418,25 @@ fn draw_row(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32, h: i32,
             let ic = if !item.enabled { fade(look.sub, look.panel, 0.60) }
                 else if active { if item.danger { (255, 245, 245) } else { look.accent } }
                 else if item.danger { (232, 74, 120) } else { look.accent };
+            (fg, ic, if active { win::FW_SEMIBOLD } else { win::FW_NORMAL })
+        }
+        Theme::Vinyl | Theme::Washi | Theme::Neon | Theme::Phosphor | Theme::Blueprint => {
+            let r = match look.theme {
+                Theme::Vinyl => (h - 2) / 2,
+                Theme::Washi | Theme::Neon => s(look.btn_r, sc),
+                _ => 0,
+            };
+            if active {
+                let fill = if item.danger { look.close_hover } else { look.accent };
+                c.border_round_rect(x, y + 1, w, h - 2, r, fill, 255,
+                    look.accent2, 180, s(1, sc).max(1));
+            }
+            let fg = if !item.enabled { fade(look.text, look.panel, 0.60) }
+                else if active { if item.danger { look.text } else { look.on_accent } }
+                else if item.danger { look.close_hover } else { look.text };
+            let ic = if !item.enabled { fade(look.sub, look.panel, 0.60) }
+                else if active { if item.danger { look.text } else { look.on_accent } }
+                else if item.danger { look.close_hover } else { look.accent };
             (fg, ic, if active { win::FW_SEMIBOLD } else { win::FW_NORMAL })
         }
     };

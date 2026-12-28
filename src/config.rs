@@ -92,7 +92,10 @@ pub const TOAST_SECS_MIN: u32 = 3;
 pub const TOAST_SECS_MAX: u32 = 30;
 pub const TOAST_SECS_DEFAULT: u32 = 8;
 
-pub const THEMES: [&str; 5] = ["glass", "pixel", "mecha", "wasteland", "anime"];
+pub const THEMES: [&str; 10] = [
+    "glass", "pixel", "mecha", "wasteland", "anime",
+    "vinyl", "washi", "neon", "phosphor", "blueprint",
+];
 
 pub const ISLAND_W_MIN: i32 = 560;
 pub const ISLAND_W_MAX: i32 = 1120;
@@ -128,6 +131,8 @@ pub struct Config {
     pub show_all_tab: bool,
     /// Whether hovering a desktop-icon tab chip switches to that tab.
     pub hover_switch_tab: bool,
+    /// Hide the island while a fullscreen app (video, game, ...) is in the foreground.
+    pub hide_on_fullscreen: bool,
     /// Launch TinyIsland automatically when the user signs in to Windows.
     pub autostart: bool,
     /// Play a system sound together with the to-do reminder popup.
@@ -190,6 +195,7 @@ pub const DEFAULT_JSON: &str = r#"{
   "theme": "glass",
   "show_all_tab": true,
   "hover_switch_tab": false,
+  "hide_on_fullscreen": true,
   "autostart": false,
   "todo_remind_sound": false,
   "todo_sound": "notify",
@@ -356,8 +362,12 @@ impl Config {
     }
 
     /// Global website indices shown in category tab `tab`, in stored order.
+    /// The fixed "全部" tab (index 0) shows every website across all categories.
     pub fn site_indices(&self, tab: usize) -> Vec<usize> {
         let t = self.visible_site_tab(tab);
+        if t == 0 {
+            return (0..self.websites.len()).collect();
+        }
         self.websites.iter().enumerate()
             .filter(|(_, w)| self.site_tab_index(w) == t)
             .map(|(i, _)| i)
@@ -428,6 +438,47 @@ impl Config {
             t = 1;
         }
         t
+    }
+
+    /// (tab index, item index, path) pairs shown in `tab`. The fixed "全部"
+    /// tab (index 0) aggregates every tab in order, deduplicating by path.
+    pub fn all_icon_entries(&self, tab: usize) -> Vec<(usize, usize, String)> {
+        let t = self.visible_icon_tab(tab);
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let tabs: Vec<usize> = if t == 0 && self.tabs.len() > 1 {
+            (0..self.tabs.len()).collect()
+        } else {
+            vec![t]
+        };
+        for ti in tabs {
+            if let Some(tab) = self.tabs.get(ti) {
+                for (ii, p) in tab.items.iter().enumerate() {
+                    if seen.insert(p.to_ascii_lowercase()) {
+                        out.push((ti, ii, p.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Desktop icon paths visible in `tab`; "全部" returns all tabs' items.
+    pub fn icon_paths_for_tab(&self, tab: usize) -> Vec<String> {
+        self.all_icon_entries(tab).into_iter().map(|(_, _, p)| p).collect()
+    }
+
+    /// Reorder an item inside the aggregated "全部" view by its path.
+    pub fn move_icon_entry_to_slot(&mut self, from_path: &str, to_idx: usize) -> bool {
+        let entries = self.all_icon_entries(0);
+        let Some((from_ti, _, _)) = entries.iter()
+            .find(|(_, _, p)| p.eq_ignore_ascii_case(from_path)).cloned() else { return false };
+        let Some((to_ti, to_ii, to_path)) = entries.get(to_idx).cloned() else { return false };
+        if from_ti == to_ti {
+            self.move_item(to_ti, from_path, &to_path)
+        } else {
+            self.move_item_to_tab(from_ti, to_ti, from_path, Some(to_ii))
+        }
     }
 
     /// Drag reorder for common websites: move `from` into `to`'s slot.
@@ -816,6 +867,7 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
         .filter(|t| THEMES.contains(t)).unwrap_or("glass").to_string();
     let show_all_tab = root.get("show_all_tab").and_then(|v| v.as_bool()).unwrap_or(true);
     let hover_switch_tab = root.get("hover_switch_tab").and_then(|v| v.as_bool()).unwrap_or(false);
+    let hide_on_fullscreen = root.get("hide_on_fullscreen").and_then(|v| v.as_bool()).unwrap_or(true);
     let autostart = root.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false);
     let todo_remind_sound = root.get("todo_remind_sound").and_then(|v| v.as_bool()).unwrap_or(false);
     let todo_sound = root.get("todo_sound").and_then(|v| v.as_str())
@@ -877,7 +929,7 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
     Ok(Config {
         websites, site_tabs, site_show_all_tab, tabs, moved, site_cols, site_rows,
         collapse_delay_ms, hover_expand_px, island_width, island_height, theme, show_all_tab,
-        hover_switch_tab, autostart, todo_remind_sound, todo_sound, todo_toast_secs,
+        hover_switch_tab, hide_on_fullscreen, autostart, todo_remind_sound, todo_sound, todo_toast_secs,
         todo_default_remind_min, todo_global_at_due, icon_cols, cut_on_drop, notes, todos,
         show_sites, show_icons, show_todos, show_notes, paste_note_any_tab,
     })
@@ -955,12 +1007,13 @@ pub fn to_json(cfg: &Config) -> String {
         out.push_str(&jstr(t));
     }
     out.push_str(&format!(
-        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {},\n  \"paste_note_any_tab\": {}\n}}\n",
+        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"hide_on_fullscreen\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {},\n  \"paste_note_any_tab\": {}\n}}\n",
         if cfg.site_show_all_tab { "true" } else { "false" },
         cfg.cols(), cfg.rows(), cfg.collapse_delay_ms, cfg.hover_expand_px,
         cfg.width(), cfg.height(), jstr(&cfg.theme),
         if cfg.show_all_tab { "true" } else { "false" },
         if cfg.hover_switch_tab { "true" } else { "false" },
+        if cfg.hide_on_fullscreen { "true" } else { "false" },
         if cfg.autostart { "true" } else { "false" },
         if cfg.todo_remind_sound { "true" } else { "false" },
         jstr(&cfg.todo_sound),
@@ -1021,6 +1074,7 @@ mod tests {
         assert_eq!(c.visible_tabs(), vec![0, 1, 2, 3]);
         // New defaults: hover-to-switch is opt-in; proximity expansion starts at 0 (bar only).
         assert!(!c.hover_switch_tab);
+        assert!(c.hide_on_fullscreen, "全屏时隐藏默认开启");
         assert!(!c.autostart, "开机自启动默认关闭");
         assert_eq!(c.hover_expand_px, PROX_DEFAULT);
         // To-do reminder sound defaults: sound off (opt-in), default tone, 8s popup, no advance.
@@ -1047,6 +1101,7 @@ mod tests {
         c.theme = "mecha".into();
         c.show_all_tab = false;
         c.hover_switch_tab = true;
+        c.hide_on_fullscreen = false;
         c.autostart = true;
         c.todo_remind_sound = true;
         c.todo_sound = "chimes".into();
@@ -1086,6 +1141,7 @@ mod tests {
         assert_eq!(c2.theme, "mecha");
         assert!(!c2.show_all_tab);
         assert!(c2.hover_switch_tab);
+        assert!(!c2.hide_on_fullscreen, "hide_on_fullscreen should round-trip");
         assert!(c2.autostart);
         assert!(c2.todo_remind_sound);
         assert_eq!(c2.todo_sound, "chimes");
@@ -1123,6 +1179,7 @@ mod tests {
         assert_eq!(c.site_tabs, vec!["全部", "常用", "娱乐", "学习"]);
         assert!(c.site_show_all_tab);
         assert!(!c.hover_switch_tab, "旧配置未写 hover_switch_tab 时默认关闭悬浮切换");
+        assert!(c.hide_on_fullscreen, "旧配置未写 hide_on_fullscreen 时默认开启全屏隐藏");
         assert!(!c.autostart, "旧配置未写 autostart 时默认关闭开机自启动");
         // Legacy configs without reminder sound fields keep sound off, get the default tone,
         // the 8 s popup and no default advance.
@@ -1272,9 +1329,9 @@ mod tests {
         ];
         assert_eq!(c.site_indices(0), vec![0, 1, 2]);
         assert!(c.site_indices(1).is_empty());
-        // Move C into 常用 (index 1): append at end.
+        // Move C into 常用 (index 1): 全部 still shows every website.
         assert!(c.move_site_to_tab(2, 1, None));
-        assert_eq!(c.site_indices(0), vec![0, 1]);
+        assert_eq!(c.site_indices(0), vec![0, 1, 2]);
         assert_eq!(c.site_indices(1), vec![2]);
         assert_eq!(c.websites[2].name, "C");
         // Move A into 常用 before C -> A lands before C in tab order.
@@ -1401,5 +1458,22 @@ mod tests {
         assert!(!c.visible_tabs().contains(&1));
         assert_eq!(c.clamp_main_tab(1), 0);
         assert_eq!(c.clamp_main_tab(3), 3);
+    }
+
+    #[test]
+    fn all_icon_tab_aggregates_every_tab() {
+        let mut c = Config::default();
+        c.tabs = vec![
+            Tab { name: "全部".into(), items: vec!["a.lnk".into()] },
+            Tab { name: "常用".into(), items: vec!["b.lnk".into(), "a.lnk".into()] },
+            Tab { name: "娱乐".into(), items: vec!["c.lnk".into()] },
+        ];
+        assert_eq!(c.icon_paths_for_tab(0), vec!["a.lnk", "b.lnk", "c.lnk"]);
+        assert_eq!(c.all_icon_entries(0).len(), 3);
+        assert_eq!(c.icon_paths_for_tab(1), vec!["b.lnk", "a.lnk"]);
+        assert!(c.move_icon_entry_to_slot("c.lnk", 0));
+        assert_eq!(c.icon_paths_for_tab(0), vec!["c.lnk", "a.lnk", "b.lnk"]);
+        c.show_all_tab = false;
+        assert_eq!(c.icon_paths_for_tab(0), vec!["b.lnk", "a.lnk"]);
     }
 }
