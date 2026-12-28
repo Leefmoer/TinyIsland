@@ -378,6 +378,51 @@ fn paste_anywhere(expanded: bool, main_tab: usize, paste_note_any_tab: bool) -> 
     expanded && (main_tab == TAB_NOTES || paste_note_any_tab)
 }
 
+/// Whether a Ctrl+V right now creates a note in the island, given the modal
+/// stack and whether the pointer is over the open note-preview popup.
+/// No modal: yes whenever the tab allows it. With the note preview open
+/// (`modal == 1`): yes while the pointer is over the island body outside the
+/// popup; no when the pointer is on the popup (including the area where the
+/// popup overlaps the island), because there Ctrl+V edits the note text.
+/// Any other modal dialog keeps the keyboard to itself.
+fn ctrl_v_to_island(
+    modal: usize,
+    preview_open: bool,
+    cursor_in_preview: bool,
+    expanded: bool,
+    main_tab: usize,
+    paste_note_any_tab: bool,
+) -> bool {
+    if !paste_anywhere(expanded, main_tab, paste_note_any_tab) {
+        return false;
+    }
+    if modal == 0 {
+        return true;
+    }
+    preview_open && modal == 1 && !cursor_in_preview
+}
+
+/// Same decision as `ctrl_v_to_island`, using live cursor and preview state.
+unsafe fn ctrl_v_to_island_now(app: &App) -> bool {
+    let mut pt = win::POINT::default();
+    let have_pt = win::GetCursorPos(&mut pt) != 0;
+    let (preview_open, cursor_in_preview) = match preview::screen_rect() {
+        Some(r) => (
+            true,
+            have_pt && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom,
+        ),
+        None => (false, false),
+    };
+    ctrl_v_to_island(
+        app.modal,
+        preview_open,
+        cursor_in_preview,
+        app.expanded,
+        app.main_tab,
+        app.cfg.paste_note_any_tab,
+    )
+}
+
 /// Low-level keyboard hook callback. The island is a no-activate tool window,
 /// so it normally never owns keyboard focus and Ctrl+V would go to whatever
 /// window is underneath. While the notes tab is open and the pointer is over
@@ -392,8 +437,11 @@ unsafe extern "system" fn notes_kbd_hook(code: i32, wparam: WPARAM, lparam: LPAR
             let ctrl = win::GetAsyncKeyState(win::VK_CONTROL) as u16 & 0x8000 != 0;
             let app = app_mut();
             // On the 便签 tab Ctrl+V always pastes; on other tabs only when
-            // 「任意标签粘贴到便签」 is enabled.
-            if ctrl && paste_anywhere(app.expanded, app.main_tab, app.cfg.paste_note_any_tab)
+            // 「任意标签粘贴到便签」 is enabled. While the note preview is
+            // open the pointer decides: over the preview popup the popup
+            // pastes into the note, over the island body the island makes a
+            // new note.
+            if ctrl && ctrl_v_to_island_now(app)
                 && cursor_over_island(app.hwnd)
                 && win::IsWindowVisible(app.hwnd) != 0
             {
@@ -407,6 +455,8 @@ unsafe extern "system" fn notes_kbd_hook(code: i32, wparam: WPARAM, lparam: LPAR
 
 /// Install/uninstall the Ctrl+V hook so it only exists while it can be useful.
 unsafe fn update_notes_hook(app: &App) {
+    // Keep the hook installed while the note preview is open too: the
+    // pointer decides then whether Ctrl+V belongs to the popup or the island.
     let want = paste_anywhere(app.expanded, app.main_tab, app.cfg.paste_note_any_tab)
         && !app.fullscreen_hidden
         && win::IsWindowVisible(app.hwnd) != 0;
@@ -1265,7 +1315,11 @@ unsafe fn paste_clipboard(app: &mut App) {
         Some(idx) => {
             save_cfg(app);
             app.main_tab = TAB_NOTES;
-            set_window_active(app, true);
+            // While a modal popup (e.g. the note preview) is open it keeps the
+            // keyboard focus; don't pull focus back to the island.
+            if app.modal == 0 {
+                set_window_active(app, true);
+            }
             let per = notes_per_page(&app.cfg, app.scale).max(1);
             app.page = idx / per;
             app.hover = None;
@@ -2060,9 +2114,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         win::WM_KEYDOWN => {
-            if paste_anywhere(app.expanded, app.main_tab, app.cfg.paste_note_any_tab)
-                && wparam == win::VK_V as usize
-            {
+            if ctrl_v_to_island_now(app) && wparam == win::VK_V as usize {
                 let ctrl = win::GetKeyState(win::VK_CONTROL) as u16 & 0x8000 != 0;
                 if ctrl {
                     paste_clipboard(app);
@@ -2072,7 +2124,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             win::DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         win::WM_APP_PASTE => {
-            if paste_anywhere(app.expanded, app.main_tab, app.cfg.paste_note_any_tab) {
+            if ctrl_v_to_island_now(app) {
                 config::log::append("ctrl+v paste via keyboard hook");
                 paste_clipboard(app);
             }
@@ -2823,6 +2875,25 @@ mod tests {
         }
         // Default config keeps the switch off.
         assert!(!Config::default().paste_note_any_tab);
+    }
+
+    #[test]
+    fn ctrl_v_on_island_body_still_makes_a_note_while_note_preview_is_open() {
+        // Preview open (only modal), pointer over the island body outside it:
+        // the island pastes a new note like before.
+        assert!(ctrl_v_to_island(1, true, false, true, TAB_NOTES, false));
+        assert!(ctrl_v_to_island(1, true, false, true, TAB_SITES, true));
+        // Pointer over the preview popup (including where it overlaps the
+        // island): the preview owns Ctrl+V and pastes into the note text.
+        assert!(!ctrl_v_to_island(1, true, true, true, TAB_NOTES, true));
+        // Any other modal (settings / dialogs) keeps the keyboard to itself.
+        assert!(!ctrl_v_to_island(1, false, false, true, TAB_NOTES, true));
+        assert!(!ctrl_v_to_island(2, true, false, true, TAB_NOTES, true));
+        // Without a modal the island behaves exactly as before.
+        assert!(ctrl_v_to_island(0, false, false, true, TAB_NOTES, false));
+        // Collapsed island or a disallowed tab still refuses.
+        assert!(!ctrl_v_to_island(1, true, false, false, TAB_NOTES, true));
+        assert!(!ctrl_v_to_island(1, true, false, true, TAB_SITES, false));
     }
 
     #[test]

@@ -146,6 +146,24 @@ unsafe fn pv() -> &'static mut Pv {
     &mut *PV_PTR
 }
 
+/// Screen rectangle of the open preview popup, or `None` when no preview is
+/// on screen. The main window uses this to tell whether a Ctrl+V belongs to
+/// the popup (pointer inside it) or to the island body around it.
+pub unsafe fn screen_rect() -> Option<win::RECT> {
+    if PV_PTR.is_null() {
+        return None;
+    }
+    let h = pv().hwnd;
+    if h == 0 {
+        return None;
+    }
+    let mut r = win::RECT::default();
+    if win::GetWindowRect(h, &mut r) == 0 {
+        return None;
+    }
+    Some(r)
+}
+
 fn is_wide(ch: char) -> bool {
     (ch as u32) >= 0x2E80
 }
@@ -720,6 +738,98 @@ fn caret_from_point(p: &Pv, mx: i32, my: i32) -> usize {
     caret_in_row(p, row as usize, mx)
 }
 
+/// Raw byte span [start, end) of the character under client point (mx, my) in
+/// the text body. Tabs hit any of their expanded columns; the first / last
+/// character of the row win when the point is left / right of the text.
+fn char_at_point(p: &Pv, mx: i32, my: i32) -> Option<(usize, usize)> {
+    if p.wrap.is_empty() {
+        return None;
+    }
+    let k = (p.cw as f32 / 720.0).clamp(0.72, 1.3);
+    let s = |v: i32| -> i32 { (v as f32 * k).round() as i32 };
+    let (bx, by, _, _) = body_rect(p);
+    let tx = bx + s(12);
+    let ty0 = by + s(8);
+    let mut row = ((my - ty0) / p.line_h.max(1)) + p.scroll;
+    if row < 0 { row = 0; }
+    let last = p.wrap.len() as i32 - 1;
+    if row > last { row = last; }
+    let row = row as usize;
+    let (s0, e0) = p.wrap_span.get(row).copied().unwrap_or((0, 0));
+    if s0 >= e0 {
+        return None;
+    }
+    let fsize = ((13.0 * k).round() as i32).max(9);
+    let face = if p.mono { "Consolas" } else { "Microsoft YaHei UI" };
+    let line = &p.wrap[row];
+    let x = mx - tx;
+    let probe = Canvas::new(8, 8);
+    let mut acc = 0i32;
+    let mut chosen = s0;
+    let mut count = 0usize;
+    for (ci, ch) in line.chars().enumerate() {
+        chosen = s0 + ci;
+        count = ci + 1;
+        if count >= e0 - s0 {
+            break;
+        }
+        let mut buf = [0u8; 4];
+        let wch = probe.text_width_face(ch.encode_utf8(&mut buf), fsize, win::FW_NORMAL, face);
+        if x < acc + wch {
+            break;
+        }
+        acc += wch;
+    }
+    if count == 0 {
+        return None;
+    }
+    let d = p.chars.get(chosen)?;
+    Some((d.off, d.off + d.len as usize))
+}
+
+/// Word character for double-click selection: letters, digits (CJK counts as
+/// alphabetic), and underscore — so `gonghui3xiang` and `公会3箱` are each one
+/// word, while punctuation and whitespace break words.
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Raw byte range of the "word" under a client point, behaving like a code
+/// editor's double-click: a run of word chars, a run of spaces/tabs, or a run
+/// of other symbols. Newlines never belong to a word.
+fn word_at_point(p: &Pv, mx: i32, my: i32) -> Option<(usize, usize)> {
+    let (start, end) = char_at_point(p, mx, my)?;
+    let first = p.raw.get(start..end)?.chars().next()?;
+    fn class(ch: char) -> u8 {
+        match ch {
+            '\r' | '\n' => 3,
+            c if is_word_char(c) => 0,
+            ' ' | '\t' => 1,
+            _ => 2,
+        }
+    }
+    let want = class(first);
+    if want == 3 {
+        return None;
+    }
+    let raw = &p.raw;
+    let mut lo = start;
+    while let Some((i, ch)) = raw[..lo].char_indices().next_back() {
+        if class(ch) != want {
+            break;
+        }
+        lo = i;
+    }
+    let mut hi = end;
+    for ch in raw[hi..].chars() {
+        if class(ch) != want {
+            break;
+        }
+        hi += ch.len_utf8();
+    }
+    if lo < hi { Some((lo, hi)) } else { None }
+}
+
 /// Newline sequence to use for text typed into `raw`: keep an existing CRLF
 /// or LF style, defaulting to CRLF for an empty / single-line note.
 fn newline_style(raw: &str) -> &'static str {
@@ -955,7 +1065,7 @@ unsafe extern "system" fn pv_wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpar
         }
         return 0;
     }
-    if msg == win::WM_CLOSE || msg == win::WM_LBUTTONDBLCLK {
+    if msg == win::WM_CLOSE {
         win::DestroyWindow(hwnd);
         return 0;
     }
@@ -978,6 +1088,37 @@ unsafe extern "system" fn pv_wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpar
                 return 1;
             }
         }
+    }
+    if msg == win::WM_LBUTTONDBLCLK {
+        if !PV_PTR.is_null() {
+            let p = pv();
+            let x = (lparam & 0xffff) as i16 as i32;
+            let y = ((lparam >> 16) & 0xffff) as i16 as i32;
+            let hit = hit_btn(p, x, y);
+            if hit.is_some() {
+                // Double-click on a title-bar button is just another press.
+                p.press = hit;
+                win::InvalidateRect(hwnd, ptr::null(), 0);
+                return 0;
+            }
+            if p.img.is_none() {
+                let (_, by, _, bh) = body_rect(p);
+                if y >= by && y < by + bh {
+                    // Editor-style double-click: select the word under the cursor.
+                    // The preview never closes on double-click.
+                    if let Some((lo, hi)) = word_at_point(p, x, y) {
+                        p.sel_anchor = Some(lo);
+                        p.sel_focus = hi;
+                    }
+                    p.dragging = false;
+                    p.caret_on = true;
+                    p.goal_x = None;
+                    win::InvalidateRect(hwnd, ptr::null(), 0);
+                    return 0;
+                }
+            }
+        }
+        return 0;
     }
     if msg == win::WM_MOUSEMOVE || msg == win::WM_LBUTTONDOWN || msg == win::WM_LBUTTONUP {
         if PV_PTR.is_null() {
@@ -1545,6 +1686,20 @@ mod tests {
     }
 
     #[test]
+    fn preview_screen_rect_is_none_when_closed() {
+        let _guard = pv_lock();
+        unsafe {
+            PV_PTR = ptr::null_mut();
+            assert!(screen_rect().is_none());
+            // A state object without a live window is treated as closed too.
+            let mut p = mk_pv("x", false, 760, 560);
+            PV_PTR = &mut p as *mut Pv;
+            assert!(screen_rect().is_none());
+            PV_PTR = ptr::null_mut();
+        }
+    }
+
+    #[test]
     fn selection_highlight_is_rendered() {
         let raw = "if 函数() then\r\n\tlocal a = 1\r\n\tprint(\"hi\")\r\nend\r\n";
         let mut p = mk_pv(raw, true, 760, 560);
@@ -1591,6 +1746,64 @@ mod tests {
             pv_wndproc(hwnd, win::WM_LBUTTONDOWN, 0, lp(tx + 1, ty0 + 5));
             pv_wndproc(hwnd, win::WM_LBUTTONUP, 0, lp(tx + 1, ty0 + 5));
             assert!(pv().selected_text().is_none());
+            PV_PTR = ptr::null_mut();
+        }
+    }
+
+    #[test]
+    fn double_click_selects_whole_word_instead_of_closing() {
+        let raw = "月卡剩余天数=request.GET.get('yuekatianshu'),\r\n\t战力=request.GET.get('zhanli'),\r\n\t公会3箱=request.GET.get('gonghui3xiang'),\r\n";
+        let mut p = mk_pv(raw, true, 760, 560);
+        let k = (760f32 / 720.0).clamp(0.72, 1.3);
+        let s = |v: i32| -> i32 { (v as f32 * k).round() as i32 };
+        let (bx, by, _, _) = body_rect(&p);
+        let tx = bx + s(12);
+        let ty0 = by + s(8);
+        let lh = p.line_h;
+        let fsize = ((13.0 * k).round() as i32).max(9);
+        let face = "Consolas";
+        // Client point inside the character whose raw bytes start at `off`.
+        let pt_at = |p: &Pv, off: usize| -> (i32, i32) {
+            let row = row_of_raw(p, off);
+            let mut probe = Canvas::new(8, 8);
+            let dx = row_caret_dx(p, &mut probe, row, off, fsize, face);
+            (tx + dx + 2, ty0 + (row as i32 - p.scroll) * lh + lh / 2)
+        };
+        let off_of = |needle: &str| raw.find(needle).unwrap();
+        let _guard = pv_lock();
+        unsafe {
+            PV_PTR = &mut p as *mut Pv;
+            let hwnd: HWND = 0;
+            let dbl = |x: i32, y: i32| {
+                pv_wndproc(hwnd, win::WM_LBUTTONDOWN, 0, lp(x, y));
+                pv_wndproc(hwnd, win::WM_LBUTTONUP, 0, lp(x, y));
+                pv_wndproc(hwnd, win::WM_LBUTTONDBLCLK, 0, lp(x, y));
+                pv_wndproc(hwnd, win::WM_LBUTTONUP, 0, lp(x, y));
+            };
+            // ASCII identifier: double-click anywhere inside selects it whole.
+            let (x, y) = pt_at(pv(), off_of("gonghui3xiang") + 3);
+            dbl(x, y);
+            assert_eq!(pv().selected_text().unwrap(), "gonghui3xiang");
+            assert!(!pv().dragging, "double-click must not leave a drag active");
+            // CJK + digit word (公会3箱) is one word too.
+            let (x, y) = pt_at(pv(), off_of("公会3箱") + 1);
+            dbl(x, y);
+            assert_eq!(pv().selected_text().unwrap(), "公会3箱");
+            // Dot-separated method names and symbols stay separate.
+            let (x, y) = pt_at(pv(), off_of("GET.get") + 1);
+            dbl(x, y);
+            assert_eq!(pv().selected_text().unwrap(), "GET");
+            let (x, y) = pt_at(pv(), off_of("=request") + 0);
+            dbl(x, y);
+            assert_eq!(pv().selected_text().unwrap(), "=");
+            // Indentation tab selects just the tab, never spilling onto words.
+            let (x, y) = pt_at(pv(), off_of("\t战力"));
+            dbl(x, y);
+            assert_eq!(pv().selected_text().unwrap(), "\t");
+            // Double-clicking a title-bar button never selects body text.
+            let tb = title_btns(760);
+            dbl(tb.copy_x + tb.copy_w / 2, tb.y + tb.btn_h / 2);
+            assert_eq!(pv().selected_text().unwrap(), "\t");
             PV_PTR = ptr::null_mut();
         }
     }

@@ -819,8 +819,11 @@ impl Canvas {
             return;
         }
         let a = a.min(1.0);
-        let y0 = (y - 1).max(0);
-        let y1 = (y + h + 1).min(self.h);
+        // Only rows inside the rect may be filled: the old (y-1)..(y+h+1)
+        // loop painted the straight middle span one row above and below the
+        // shape, adding hard 1px bars that cut through the AA corners.
+        let y0 = y.max(0);
+        let y1 = (y + h).min(self.h);
         let x0 = (x - 1).max(0);
         let x1 = (x + w + 1).min(self.w);
         let sx0 = x.max(0);
@@ -3294,5 +3297,28 @@ mod edge_tests {
         // Supersampling produces several intermediate tones along the arc.
         assert!(partial >= 4, "expected AA edge pixels, got {partial}");
         assert_eq!(px(&c, 0, 0).0, 20);
+    }
+
+    #[test]
+    fn rr_never_paints_the_rows_just_outside_the_rect() {
+        // The straight middle span used to spill one row above and one row
+        // below the rect, leaving hard bars that broke the AA corners.
+        let mut c = Canvas::new(40, 30);
+        c.vgrad(0, 0, 40, 30, (20, 20, 20), (20, 20, 20));
+        c.rr(4, 5, 30, 16, 6, (240, 240, 240), 1.0);
+        for x in 0..40 {
+            assert_eq!(px(&c, x, 4).0, 20, "row above rect must stay bg at x={x}");
+            assert_eq!(px(&c, x, 21).0, 20, "row below rect must stay bg at x={x}");
+        }
+        for x in 0..4 {
+            assert_eq!(px(&c, x, 12).0, 20);
+        }
+        for x in 34..40 {
+            assert_eq!(px(&c, x, 12).0, 20);
+        }
+        // Top edge row: flat in the middle, AA only in the corner bands.
+        assert_eq!(px(&c, 20, 5).0, 240);
+        let corner = px(&c, 5, 6).0;
+        assert!(corner > 20 && corner < 240, "corner should stay AA, got {corner}");
     }
 }
