@@ -529,6 +529,62 @@ impl Canvas {
         self.hits.clear();
     }
 
+    /// Multiply the canvas alpha by an anti-aliased rounded-rectangle mask
+    /// (4x4 supersampled edge). On an opaque render this turns the window
+    /// silhouette into a rounded layered window without hard region steps.
+    /// Colours stay straight-alpha; `premultiply()` handles the edge pixels.
+    pub fn mask_round(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let rf = r.min(w / 2).min(h / 2).max(0) as f32;
+        let ccx = x as f32 + w as f32 * 0.5;
+        let ccy = y as f32 + h as f32 * 0.5;
+        let hx = w as f32 * 0.5 - rf;
+        let hy = h as f32 * 0.5 - rf;
+        let inside = |fx: f32, fy: f32| -> bool {
+            let qx = (fx - ccx).abs() - hx;
+            let qy = (fy - ccy).abs() - hy;
+            let d = if qx > 0.0 && qy > 0.0 {
+                (qx * qx + qy * qy).sqrt() - rf
+            } else {
+                qx.max(qy) - rf
+            };
+            d <= 0.0
+        };
+        let (rx0, rx1, ry0, ry1) = (x, x + w, y, y + h);
+        let (mx0, mx1) = (x + r, x + w - r);
+        let (my0, my1) = (y + r, y + h - r);
+        for py in 0..self.h {
+            let base = (py * self.w) as usize;
+            let row_in = py >= ry0 && py < ry1;
+            let straight = row_in && py >= my0 && py < my1;
+            for px in 0..self.w {
+                let in_rect = row_in && px >= rx0 && px < rx1;
+                if !in_rect {
+                    self.alpha[base + px as usize] = 0;
+                    continue;
+                }
+                if straight || (px >= mx0 && px < mx1) {
+                    // Straight band: fully covered by the mask.
+                    continue;
+                }
+                let mut n = 0u32;
+                for sy in 0..4 {
+                    let fy = py as f32 + (sy as f32 + 0.5) * 0.25;
+                    for sx in 0..4 {
+                        let fx = px as f32 + (sx as f32 + 0.5) * 0.25;
+                        if inside(fx, fy) {
+                            n += 1;
+                        }
+                    }
+                }
+                let i = base + px as usize;
+                self.alpha[i] = ((self.alpha[i] as u32 * n + 8) / 16) as u8;
+            }
+        }
+    }
+
     fn set_pixel(&mut self, x: i32, y: i32, c: (u8, u8, u8), a: u8) {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return;
@@ -785,19 +841,36 @@ impl Canvas {
         let alpha = self.alpha.as_mut_ptr();
         let mid_y0 = y + r;
         let mid_y1 = y + h - r;
-        // Rounded-corner coverage from the rounded-rect signed distance.
+        // Rounded-corner coverage: 4x4 supersampling of the rounded-rect SDF,
+        // so small radii get smooth 17-level edge coverage instead of the
+        // coarser single-centre-distance estimate.
         let rf = r as f32;
         let ccx = x as f32 + w as f32 * 0.5;
         let ccy = y as f32 + h as f32 * 0.5;
         let hx = w as f32 * 0.5 - rf;
         let hy = h as f32 * 0.5 - rf;
+        let inside = |fx: f32, fy: f32| -> bool {
+            let qx = (fx - ccx).abs() - hx;
+            let qy = (fy - ccy).abs() - hy;
+            let d = if qx > 0.0 && qy > 0.0 {
+                (qx * qx + qy * qy).sqrt() - rf
+            } else {
+                qx.max(qy) - rf
+            };
+            d <= 0.0
+        };
         let cov = |px: i32, py: i32| -> f32 {
-            let qx = (px as f32 + 0.5 - ccx).abs() - hx;
-            let qy = (py as f32 + 0.5 - ccy).abs() - hy;
-            let ax = qx.max(0.0);
-            let ay = qy.max(0.0);
-            let d = (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - rf;
-            (0.5 - d).clamp(0.0, 1.0)
+            let mut n = 0u32;
+            for sy in 0..4 {
+                let fy = py as f32 + (sy as f32 + 0.5) * 0.25;
+                for sx in 0..4 {
+                    let fx = px as f32 + (sx as f32 + 0.5) * 0.25;
+                    if inside(fx, fy) {
+                        n += 1;
+                    }
+                }
+            }
+            n as f32 / 16.0
         };
         // Fully covered horizontal span: integer blend (or a straight fill).
         let blend_span = |py: i32, s0: i32, s1: i32| {
@@ -3165,5 +3238,61 @@ mod fit_tests {
         assert_eq!(fit_to_screen(1560, 844, 3840, 2160), (1560, 844));
         // Failure / zero metrics: do not clamp to nonsense.
         assert_eq!(fit_to_screen(780, 422, 0, 0), (780, 422));
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::Canvas;
+
+    fn px(c: &Canvas, x: i32, y: i32) -> (u8, u8, u8, u8) {
+        let i = (y * c.w + x) as usize;
+        unsafe {
+            let p = c.bits.add(i * 4);
+            (*p.add(2), *p.add(1), *p, c.alpha[i])
+        }
+    }
+
+    #[test]
+    fn mask_round_clears_corners_and_keeps_edge_aa() {
+        let mut c = Canvas::new(24, 24);
+        c.vgrad(0, 0, 24, 24, (200, 210, 220), (200, 210, 220));
+        c.mask_round(0, 0, 24, 24, 8);
+        // Corners cleared, straight edges untouched.
+        assert_eq!(px(&c, 0, 0).3, 0);
+        assert_eq!(px(&c, 23, 0).3, 0);
+        assert_eq!(px(&c, 0, 23).3, 0);
+        assert_eq!(px(&c, 12, 0).3, 255);
+        assert_eq!(px(&c, 12, 12).3, 255);
+        assert_eq!(px(&c, 0, 12).3, 255);
+        // On the arc: partially covered (strictly between transparent and opaque).
+        let e = px(&c, 2, 2).3;
+        assert!(e > 0 && e < 255, "expected AA edge alpha, got {e}");
+        // Symmetry of the rounded mask.
+        assert_eq!(px(&c, 2, 2).3, px(&c, 21, 2).3);
+        assert_eq!(px(&c, 2, 2).3, px(&c, 2, 21).3);
+    }
+
+    #[test]
+    fn rr_corner_gets_supersampled_aa() {
+        let mut c = Canvas::new(24, 24);
+        c.vgrad(0, 0, 24, 24, (20, 20, 20), (20, 20, 20));
+        c.rr(0, 0, 24, 24, 8, (240, 240, 240), 1.0);
+        let inner = px(&c, 12, 12);
+        assert_eq!((inner.0, inner.1, inner.2), (240, 240, 240));
+        let bg = (20u8, 20u8, 20u8);
+        let mut partial = 0;
+        for y in 0..8 {
+            for x in 0..8 {
+                let p = px(&c, x, y);
+                let col = (p.0, p.1, p.2);
+                if col != bg && col != (240, 240, 240) {
+                    partial += 1;
+                }
+            }
+        }
+        // Supersampling produces several intermediate tones along the arc.
+        assert!(partial >= 4, "expected AA edge pixels, got {partial}");
+        assert_eq!(px(&c, 0, 0).0, 20);
     }
 }

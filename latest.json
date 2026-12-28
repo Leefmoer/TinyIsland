@@ -1,11 +1,11 @@
 {
-  "version": "0.3.5",
-  "notes": "便签文本/代码展开预览支持拖选复制：左键拖选任意片段，Ctrl+C 或右键复制选中内容，Ctrl+A 全选；Tab、缩进与 CRLF 行尾按原文件字节原样输出。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.5/TinyIsland.exe",
+  "version": "0.3.6",
+  "notes": "修复更换网站/编辑弹窗与便签预览的圆角锯齿；便签文本/代码预览支持直接编辑：光标、退格/Delete/剪切删除、打字输入、中文输入法与 Ctrl+V 粘贴，每次修改实时写回原文件并保留未改动的缩进/Tab/换行风格。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.6/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.5/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.5/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.6/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.6/TinyIsland.exe"
   ],
-  "sha256": "ef7fd50a5663f4c4b53cef079d02f236a41a12e0406d7977f41799f1646451db",
-  "size": 848896
+  "sha256": "e041d0ca064d20fb47e58dbde8d2cc2976bc08586a47a7cab20e22d090062a45",
+  "size": 861696
 }

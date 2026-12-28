@@ -13,6 +13,7 @@ pub type HCURSOR = isize;
 pub type HBRUSH = isize;
 pub type HDROP = isize;
 pub type HFONT = isize;
+pub type HIMC = isize;
 pub type HBITMAP = isize;
 pub type HRGN = isize;
 pub type HMENU = isize;
@@ -47,6 +48,21 @@ pub struct RECT {
     pub top: i32,
     pub right: i32,
     pub bottom: i32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct COMPOSITIONFORM {
+    pub dwStyle: DWORD,
+    pub ptCurrentPos: POINT,
+    pub rcArea: RECT,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CANDIDATEFORM {
+    pub dwIndex: DWORD,
+    pub dwStyle: DWORD,
+    pub ptCurrentPos: POINT,
+    pub rcArea: RECT,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -217,6 +233,15 @@ pub const GWL_EXSTYLE: c_int = -20;
 pub const GA_PARENT: UINT = 1;
 pub const HWND_TOPMOST: HWND = -1;
 pub const VK_CONTROL: c_int = 0x11;
+pub const VK_SHIFT: i32 = 0x10;
+pub const VK_BACK: i32 = 0x08;
+pub const VK_END: i32 = 0x23;
+pub const VK_HOME: i32 = 0x24;
+pub const VK_LEFT: i32 = 0x25;
+pub const VK_UP: i32 = 0x26;
+pub const VK_RIGHT: i32 = 0x27;
+pub const VK_DOWN: i32 = 0x28;
+pub const VK_DELETE: i32 = 0x2E;
 pub const VK_V: i32 = 0x56;
 pub const MK_LBUTTON: usize = 0x0001;
 pub const CF_DIB: UINT = 8;
@@ -267,6 +292,22 @@ pub const EN_SETFOCUS: UINT = 0x0100;
 pub const EN_KILLFOCUS: UINT = 0x0200;
 pub const WM_COMMAND: UINT = 0x0111;
 pub const WM_CLOSE: UINT = 0x0010;
+pub const WM_MOVE: UINT = 0x0003;
+pub const WM_SETFOCUS: UINT = 0x0007;
+pub const WM_KILLFOCUS: UINT = 0x0008;
+pub const WM_CHAR: UINT = 0x0102;
+pub const WM_IME_STARTCOMPOSITION: UINT = 0x010D;
+pub const WM_IME_ENDCOMPOSITION: UINT = 0x010E;
+pub const WM_IME_COMPOSITION: UINT = 0x010F;
+pub const WM_IME_CHAR: UINT = 0x0286;
+pub const GCS_RESULTSTR: DWORD = 0x0800;
+pub const CFS_POINT: DWORD = 0x0002;
+pub const CFS_CANDIDATEPOS: DWORD = 0x0008;
+pub const WM_PASTE: UINT = 0x0302;
+pub const SWP_SHOWWINDOW: UINT = 0x0040;
+pub const VK_RETURN: usize = 0x0D;
+pub const VK_TAB: usize = 0x09;
+pub const GWLP_WNDPROC: c_int = -4;
 pub const WM_SETFONT: UINT = 0x0030;
 pub const WM_CTLCOLORSTATIC: UINT = 0x0138;
 pub const WM_CTLCOLOREDIT: UINT = 0x0133;
@@ -428,6 +469,7 @@ extern "system" {
     pub fn RegisterClipboardFormatW(lpszFormat: *const u16) -> UINT;
     pub fn GetKeyState(nVirtKey: c_int) -> i16;
     pub fn SetWindowLongPtrW(hWnd: HWND, nIndex: c_int, dwNewLong: isize) -> isize;
+    pub fn CallWindowProcW(lpPrevWndFunc: isize, hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
     pub fn GetWindowLongPtrW(hWnd: HWND, nIndex: c_int) -> isize;
     pub fn GetAsyncKeyState(nVirtKey: c_int) -> i16;
     pub fn SetCapture(hWnd: HWND) -> HWND;
@@ -539,6 +581,15 @@ extern "system" {
         dwOKEffects: DWORD, pdwEffect: *mut DWORD) -> i32;
     pub fn RegisterDragDrop(hwnd: HWND, pDropTarget: *mut c_void) -> i32;
     pub fn ReleaseStgMedium(pmedium: *mut c_void);
+}
+
+#[link(name = "imm32")]
+extern "system" {
+    pub fn ImmGetContext(hWnd: HWND) -> HIMC;
+    pub fn ImmReleaseContext(hWnd: HWND, hIMC: HIMC) -> BOOL;
+    pub fn ImmSetCompositionWindow(hIMC: HIMC, lpCompForm: *const COMPOSITIONFORM) -> BOOL;
+    pub fn ImmSetCandidateWindow(hIMC: HIMC, lpCandidate: *const CANDIDATEFORM) -> BOOL;
+    pub fn ImmGetCompositionStringW(hIMC: HIMC, dwIndex: DWORD, lpBuf: *mut c_void, dwBufLen: DWORD) -> i32;
 }
 
 #[repr(C)]

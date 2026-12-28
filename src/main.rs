@@ -1278,12 +1278,23 @@ unsafe fn paste_clipboard(app: &mut App) {
 }
 
 unsafe fn preview_note(app: &mut App, idx: usize) {
-    let Some(note) = app.cfg.notes.get(idx).cloned() else { return };
+    let Some(mut note) = app.cfg.notes.get(idx).cloned() else { return };
     let exe_dir = exe_dir_of(app);
     let hwnd = app.hwnd;
     begin_modal(app);
-    preview::show_note(hwnd, &note, &exe_dir);
+    let edited = preview::show_note(hwnd, &mut note, &exe_dir);
     end_modal(app_mut());
+    if edited {
+        // The preview already saved the note file; keep the config title in
+        // sync and force the card cache to re-read this note.
+        if let Some(n) = app.cfg.notes.get_mut(idx) {
+            *n = note;
+        }
+        if let Some(sig) = app.note_sig.get_mut(idx) {
+            sig.clear();
+        }
+        save_cfg(app);
+    }
     redraw(app_mut());
 }
 

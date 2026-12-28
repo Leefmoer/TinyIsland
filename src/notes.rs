@@ -58,7 +58,7 @@ pub fn is_code(t: &str) -> bool {
     score >= 2
 }
 
-fn text_title(t: &str, code: bool) -> String {
+pub fn text_title(t: &str, code: bool) -> String {
     let first = t.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("");
     let mut cleaned: String = first.chars().take(16).collect();
     if first.chars().count() > 16 { cleaned.push('…'); }
@@ -133,6 +133,11 @@ pub fn clear_notes(cfg: &mut Config, exe_dir: &Path) {
 /// Load a note's text exactly as stored.
 pub fn read_text(exe_dir: &Path, note: &Note) -> Option<String> {
     fs::read_to_string(resolve(exe_dir, &note.file)).ok()
+}
+
+/// Overwrite a text note's file with edited content (UTF-8 bytes as-is).
+pub fn write_text(exe_dir: &Path, note: &Note, text: &str) -> bool {
+    fs::write(resolve(exe_dir, &note.file), text.as_bytes()).is_ok()
 }
 
 /// Thumbnail for an image note (None for text notes or failures).

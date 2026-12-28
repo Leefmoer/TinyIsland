@@ -1670,6 +1670,9 @@ pub unsafe fn open_settings_at(owner: HWND, cfg: &Config, start_page: usize) -> 
 const ED_NAME: usize = 301;
 const ED_URL: usize = 302;
 
+/// Corner radius of the layered add/edit website dialog (px).
+const EDIT_DLG_RADIUS: i32 = 8;
+
 struct EditState {
     hwnd: HWND,
     title: String,
@@ -1678,6 +1681,8 @@ struct EditState {
     result: Option<(String, String)>,
     e_name: HWND,
     e_url: HWND,
+    old_name_proc: isize,
+    old_url_proc: isize,
     hot: Option<u8>,
     press: Option<u8>,
     focus: Option<usize>,
@@ -1766,6 +1771,95 @@ struct DlgHits {
 
 static mut DLG_HITS: Option<DlgHits> = None;
 
+unsafe fn edit_text(h: HWND) -> String {
+    if h == 0 {
+        return String::new();
+    }
+    let n = win::GetWindowTextLengthW(h);
+    if n <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (n + 1) as usize];
+    win::GetWindowTextW(h, buf.as_mut_ptr(), n + 1);
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+
+/// The two text fields are top-level EDIT popups owned by the layered dialog
+/// (child controls are not composited on an UpdateLayeredWindow window). This
+/// subclass intercepts keys and focus so Enter/Esc/Tab and the field highlight
+/// keep working, and repaints the dialog when the text changes.
+unsafe extern "system" fn field_wndproc(h: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> isize {
+    if EDIT_PTR.is_null() {
+        return win::DefWindowProcW(h, msg, wparam, lparam);
+    }
+    let st = edit_state_mut();
+    let old = if h == st.e_name {
+        st.old_name_proc
+    } else if h == st.e_url {
+        st.old_url_proc
+    } else {
+        0
+    };
+    let dlg = st.hwnd;
+    let id = if h == st.e_name { ED_NAME } else { ED_URL };
+    if msg == win::WM_SETFOCUS {
+        st.focus = Some(id);
+        win::InvalidateRect(dlg, ptr::null(), 0);
+    } else if msg == win::WM_KILLFOCUS {
+        if st.focus == Some(id) {
+            st.focus = None;
+        }
+        win::InvalidateRect(dlg, ptr::null(), 0);
+    } else if msg == win::WM_KEYDOWN {
+        if wparam == win::VK_ESCAPE {
+            win::DestroyWindow(dlg);
+            return 0;
+        }
+        if wparam == win::VK_RETURN {
+            dialog_ok(dlg);
+            return 0;
+        }
+        if wparam == win::VK_TAB {
+            let next = if h == st.e_name { st.e_url } else { st.e_name };
+            if next != 0 {
+                win::SetFocus(next);
+            }
+            return 0;
+        }
+    } else if msg == win::WM_CHAR || msg == win::WM_PASTE {
+        let r = if old != 0 {
+            win::CallWindowProcW(old, h, msg, wparam, lparam)
+        } else {
+            win::DefWindowProcW(h, msg, wparam, lparam)
+        };
+        if !EDIT_PTR.is_null() {
+            win::InvalidateRect(dlg, ptr::null(), 0);
+        }
+        return r;
+    }
+    if old != 0 {
+        win::CallWindowProcW(old, h, msg, wparam, lparam)
+    } else {
+        win::DefWindowProcW(h, msg, wparam, lparam)
+    }
+}
+
+/// Move the owned EDIT popups onto the dialog's field frames (screen coords).
+unsafe fn layout_fields(st: &EditState, nf: (i32, i32, i32, i32), uf: (i32, i32, i32, i32)) {
+    let mut org = POINT::default();
+    win::ClientToScreen(st.hwnd, &mut org);
+    let k = st.k;
+    for (eh, f) in [(st.e_name, nf), (st.e_url, uf)] {
+        if eh == 0 { continue; }
+        let ix = org.x + f.0 + (8.0 * k).round() as i32;
+        let iy = org.y + f.1 + (5.0 * k).round() as i32;
+        let iw = f.2 - 2 * (8.0 * k).round() as i32;
+        let ih = f.3 - 2 * (5.0 * k).round() as i32;
+        win::SetWindowPos(eh, 0, ix, iy, iw, ih,
+            win::SWP_NOZORDER | win::SWP_NOACTIVATE | win::SWP_SHOWWINDOW);
+    }
+}
+
 unsafe fn dialog_render(st: &mut EditState) {
     let mut rc = RECT::default();
     win::GetClientRect(st.hwnd, &mut rc);
@@ -1776,39 +1870,32 @@ unsafe fn dialog_render(st: &mut EditState) {
     st.ch = ch;
     let k = (cw as f32 / 400.0).clamp(0.8, 1.3);
     st.k = k;
-    let url_len = get_text(st.hwnd, ED_URL).len();
+    let url_len = edit_text(st.e_url).len();
     let title = st.title.clone();
-    let (canvas, out) = paint_dialog(cw, ch, k, &title, st.focus, st.hot, st.press, url_len);
-
-    let mut ps = win::PAINTSTRUCT::default();
-    let hdc = win::BeginPaint(st.hwnd, &mut ps);
-    canvas.blit_to(hdc, 0, 0);
-    win::EndPaint(st.hwnd, &ps);
+    let (mut canvas, out) = paint_dialog(cw, ch, k, &title, st.focus, st.hot, st.press, url_len);
+    // Layered window: AA rounded silhouette instead of a stair-stepped region.
+    canvas.mask_round(0, 0, cw, ch, EDIT_DLG_RADIUS);
+    canvas.present_premul(st.hwnd);
 
     DLG_HITS = Some(DlgHits { hits: out.hits });
-    let nf = out.name_field;
-    let uf = out.url_field;
-    for (eh, f) in [(st.e_name, nf), (st.e_url, uf)] {
-        if eh == 0 { continue; }
-        let ix = f.0 + (8.0 * k).round() as i32;
-        let iy = f.1 + (5.0 * k).round() as i32;
-        let iw = f.2 - 2 * (8.0 * k).round() as i32;
-        let ih = f.3 - 2 * (5.0 * k).round() as i32;
-        win::SetWindowPos(eh, 0, ix, iy, iw, ih, win::SWP_NOZORDER | win::SWP_NOACTIVATE);
-    }
+    layout_fields(st, out.name_field, out.url_field);
 }
 
 unsafe fn dialog_ok(hwnd: HWND) {
-    let n = get_text(hwnd, ED_NAME).trim().to_string();
-    let mut u = get_text(hwnd, ED_URL).trim().to_string();
+    if EDIT_PTR.is_null() {
+        return;
+    }
+    let st = edit_state_mut();
+    let n = edit_text(st.e_name).trim().to_string();
+    let mut u = edit_text(st.e_url).trim().to_string();
     if n.is_empty() {
         win::MessageBoxW(hwnd, win::wide("请填写网站名称").as_ptr(), win::wide("提示").as_ptr(), 0);
-        win::SetFocus(item(hwnd, ED_NAME));
+        win::SetFocus(st.e_name);
         return;
     }
     if u.is_empty() {
         win::MessageBoxW(hwnd, win::wide("请填写网站网址").as_ptr(), win::wide("提示").as_ptr(), 0);
-        win::SetFocus(item(hwnd, ED_URL));
+        win::SetFocus(st.e_url);
         return;
     }
     if !(u.starts_with("http://") || u.starts_with("https://")) {
@@ -1841,6 +1928,13 @@ unsafe extern "system" fn edit_wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
     }
     if msg == win::WM_NCLBUTTONDBLCLK { return 0; }
     if msg == win::WM_PAINT {
+        let mut ps = win::PAINTSTRUCT::default();
+        let _ = win::BeginPaint(hwnd, &mut ps);
+        win::EndPaint(hwnd, &ps);
+        if !EDIT_PTR.is_null() { dialog_render(edit_state_mut()); }
+        return 0;
+    }
+    if msg == win::WM_MOVE {
         if !EDIT_PTR.is_null() { dialog_render(edit_state_mut()); }
         return 0;
     }
@@ -1853,19 +1947,8 @@ unsafe extern "system" fn edit_wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
         return 0;
     }
     if msg == win::WM_COMMAND {
-        if EDIT_PTR.is_null() { return 0; }
-        let st = edit_state_mut();
-        let id = (wparam & 0xffff) as usize;
-        let code = ((wparam >> 16) & 0xffff) as u32;
-        if code == win::EN_SETFOCUS {
-            st.focus = Some(id);
-            win::InvalidateRect(hwnd, ptr::null(), 0);
-        } else if code == win::EN_KILLFOCUS {
-            if st.focus == Some(id) { st.focus = None; }
-            win::InvalidateRect(hwnd, ptr::null(), 0);
-        } else if id == ED_URL && code == 0x0300 {
-            win::InvalidateRect(hwnd, ptr::null(), 0);
-        }
+        // Field focus/highlight and text-change repaints are handled in
+        // field_wndproc (these EDIT popups have no child control id).
         return 0;
     }
     if msg == win::WM_CTLCOLOREDIT || msg == win::WM_CTLCOLORSTATIC {
@@ -1914,9 +1997,15 @@ unsafe extern "system" fn edit_wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
         }
         return 0;
     }
-    if msg == win::WM_KEYDOWN && wparam == win::VK_ESCAPE {
-        win::DestroyWindow(hwnd);
-        return 0;
+    if msg == win::WM_KEYDOWN {
+        if wparam == win::VK_ESCAPE {
+            win::DestroyWindow(hwnd);
+            return 0;
+        }
+        if wparam == win::VK_RETURN {
+            dialog_ok(hwnd);
+            return 0;
+        }
     }
     win::DefWindowProcW(hwnd, msg, wparam, lparam)
 }
@@ -1943,13 +2032,11 @@ pub unsafe fn edit_website(owner: HWND, island_w: i32, name: &str, url: &str) ->
     let h = 232;
     let title = if name.is_empty() { "添加网站" } else { "更换网站" };
     let hwnd = win::CreateWindowExW(
-        win::WS_EX_APPWINDOW, class_name.as_ptr(), win::wide(title).as_ptr(),
-        win::WS_POPUP | win::WS_CLIPCHILDREN,
+        win::WS_EX_APPWINDOW | win::WS_EX_LAYERED, class_name.as_ptr(), win::wide(title).as_ptr(),
+        win::WS_POPUP,
         0, 0, w, h, 0, 0, hinstance, ptr::null(),
     );
     if hwnd == 0 { return None; }
-    let rgn = win::CreateRoundRectRgn(0, 0, w + 1, h + 1, 16, 16);
-    win::SetWindowRgn(hwnd, rgn, 1);
 
     let mut rc = RECT::default();
     win::GetClientRect(hwnd, &mut rc);
@@ -1964,11 +2051,11 @@ pub unsafe fn edit_website(owner: HWND, island_w: i32, name: &str, url: &str) ->
     );
     let brush = win::CreateSolidBrush(EDIT_BG_RGB);
 
-    let mk = |id: usize, text: &str| -> HWND {
+    let mk = |_id: usize, text: &str| -> HWND {
         let eh = win::CreateWindowExW(
             0, win::wide("Edit").as_ptr(), win::wide(text).as_ptr(),
-            win::WS_CHILD | win::WS_VISIBLE | win::ES_AUTOHSCROLL,
-            0, 0, 120, 28, hwnd, id as isize, hinstance, ptr::null(),
+            win::WS_POPUP | win::ES_AUTOHSCROLL,
+            0, 0, 120, 28, hwnd, 0, hinstance, ptr::null(),
         );
         if eh != 0 {
             win::SendMessageW(eh, win::WM_SETFONT, font as usize, 0);
@@ -1978,9 +2065,16 @@ pub unsafe fn edit_website(owner: HWND, island_w: i32, name: &str, url: &str) ->
     };
     let e_name = mk(ED_NAME, name);
     let e_url = mk(ED_URL, url);
+    let old_name_proc = if e_name != 0 {
+        win::SetWindowLongPtrW(e_name, win::GWLP_WNDPROC, field_wndproc as *const () as usize as isize)
+    } else { 0 };
+    let old_url_proc = if e_url != 0 {
+        win::SetWindowLongPtrW(e_url, win::GWLP_WNDPROC, field_wndproc as *const () as usize as isize)
+    } else { 0 };
 
     let mut st = Box::new(EditState {
         hwnd, title: title.to_string(), font, brush, result: None, e_name, e_url,
+        old_name_proc, old_url_proc,
         hot: None, press: None, focus: None,
         cw, ch: rc.bottom - rc.top, k,
     });
@@ -1992,6 +2086,7 @@ pub unsafe fn edit_website(owner: HWND, island_w: i32, name: &str, url: &str) ->
     win::SetWindowPos(hwnd, 0, ox, oy, w, h, win::SWP_NOZORDER | win::SWP_NOACTIVATE);
     win::EnableWindow(owner, 0);
     win::ShowWindow(hwnd, win::SW_SHOW);
+    dialog_render(edit_state_mut());
     win::SetFocus(e_name);
 
     let mut msg = win::MSG {
