@@ -315,6 +315,9 @@ pub const WM_APP_TRAY: UINT = 0x0800;
 pub const WM_APP_FAVICON: UINT = 0x0801;
 pub const WM_APP_PASTE: UINT = 0x0802;
 pub const WM_APP_UPDATE: UINT = 0x0803;
+/// Sent by the note preview's 「收起灵动岛」 button: collapse the main island
+/// while keeping the preview popup open.
+pub const WM_APP_COLLAPSE: UINT = 0x0804;
 pub const WH_KEYBOARD_LL: c_int = 13;
 
 pub const ES_AUTOHSCROLL: DWORD = 0x0080;

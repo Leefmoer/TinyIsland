@@ -26,6 +26,9 @@ const C_ACCENT: (u8, u8, u8) = (96, 165, 250);
 /// anti-aliased rounded rectangle instead of a region clip.
 const PV_RADIUS: i32 = 7;
 
+/// Soft green fill for the 「收起灵动岛」 button in the preview title bar.
+const C_SOFT_GREEN: (u8, u8, u8) = (142, 226, 172);
+
 /// Small pill button matching the settings window style.
 fn paint_chip_btn(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, k: f32, r: i32,
     label: &str, fs: i32, primary: bool, hot: bool, down: bool) {
@@ -40,6 +43,42 @@ fn paint_chip_btn(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, k: f32, r: i32
     c.text_cy(x + w / 2, y + h / 2 + 1, label, fs, win::FW_SEMIBOLD, fg, 1);
 }
 
+/// Soft green pill button: 「收起灵动岛」 in the preview title bar.
+fn paint_soft_green_btn(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: i32,
+    label: &str, fs: i32, hot: bool, down: bool) {
+    let a = if down { 0.74 } else if hot { 1.0 } else { 0.9 };
+    c.glass(x, y, w, h, r, C_SOFT_GREEN, a, C_SOFT_GREEN, 0.0, 1);
+    c.text_cy(x + w / 2, y + h / 2 + 1, label, fs, win::FW_SEMIBOLD, (14, 34, 22), 1);
+}
+
+/// Title-bar button geometry (close box, 「复制」, 「收起灵动岛」) for the client
+/// width `cw`. Shared by the painter and the hit tester so they never drift.
+struct TitleBtns {
+    pad: i32,
+    y: i32,
+    close_x: i32,
+    cb: i32,
+    copy_x: i32,
+    copy_w: i32,
+    col_x: i32,
+    col_w: i32,
+    btn_h: i32,
+}
+
+fn title_btns(cw: i32) -> TitleBtns {
+    let k = (cw as f32 / 720.0).clamp(0.72, 1.3);
+    let s = |v: i32| -> i32 { (v as f32 * k).round() as i32 };
+    let pad = s(18);
+    let cb = s(28);
+    let close_x = cw - pad - cb;
+    let copy_w = s(62);
+    let btn_h = s(28);
+    let copy_x = close_x - s(8) - copy_w;
+    let col_w = s(92);
+    let col_x = copy_x - s(8) - col_w;
+    TitleBtns { pad, y: s(10), close_x, cb, copy_x, copy_w, col_x, col_w, btn_h }
+}
+
 /// One character on screen, mapped back to its byte span in the original file.
 /// Tab expansion emits four spaces that all point at the same single `\t` byte.
 #[derive(Clone, Copy)]
@@ -50,6 +89,8 @@ struct DChar {
 
 struct Pv {
     hwnd: HWND,
+    /// Main island window; receives WM_APP_COLLAPSE when 「收起灵动岛」 is clicked.
+    owner: HWND,
     note: Note,
     exe_dir: PathBuf,
     title: String,
@@ -59,7 +100,7 @@ struct Pv {
     raw: String,
     chars: Vec<DChar>,
     scroll: i32,
-    hot: Option<u8>,   // 1 copy, 2 close
+    hot: Option<u8>,   // 1 copy, 2 close, 3 collapse island
     press: Option<u8>,
     copied: bool,
     cw: i32,
@@ -87,6 +128,8 @@ struct Pv {
     composing: bool,
     /// True once any edit was applied (drives the "edited" result of show_note).
     edited: bool,
+    /// How many times 「收起灵动岛」 was clicked (kept for tests).
+    collapse_requests: u32,
     /// Auto-generated title matching the stored text; a manual rename (title
     /// != auto_title) is never overwritten by edits.
     auto_title: String,
@@ -440,22 +483,21 @@ impl Pv {
         c.glow(p(60) as f32, p(0) as f32, p(320) as f32, (50, 104, 220), 0.30);
         c.glow(cw as f32 - p(30) as f32, ch as f32, p(300) as f32, (108, 64, 200), 0.20);
 
-        let pad = p(18);
+        let tb = title_btns(cw);
+        let pad = tb.pad;
         // title bar
         c.text(pad, p(9), &self.title, fs(15), win::FW_SEMIBOLD, C_TEXT, 0);
         c.text(pad, p(30), &self.subtitle, fs(10), win::FW_NORMAL, C_MUTED, 0);
 
-        // copy button + close button
-        let cb = p(28);
-        let close_x = cw - pad - cb;
-        let close_y = p(10);
-        let copy_w = p(62);
-        let copy_h = p(28);
-        let copy_x = close_x - p(8) - copy_w;
-        let copy_y = p(10);
-        paint_chip_btn(c, copy_x, copy_y, copy_w, copy_h, k, p(8),
+        // collapse-island (soft green) + copy + close buttons
+        paint_soft_green_btn(c, tb.col_x, tb.y, tb.col_w, tb.btn_h, p(8), "收起灵动岛", fs(12),
+            self.hot == Some(3), self.press == Some(3));
+        paint_chip_btn(c, tb.copy_x, tb.y, tb.copy_w, tb.btn_h, k, p(8),
             if self.copied { "已复制" } else { "复制" }, fs(12), true,
             self.hot == Some(1), self.press == Some(1));
+        let close_x = tb.close_x;
+        let close_y = tb.y;
+        let cb = tb.cb;
         let close_hot = self.hot == Some(2);
         c.rr(close_x, close_y, cb, cb, p(7), if close_hot { (232, 90, 100) } else { (255, 255, 255) },
             if close_hot { 0.85 } else { 0.05 });
@@ -870,20 +912,15 @@ unsafe fn context_menu(p: &mut Pv) {
 }
 
 fn hit_btn(p: &Pv, x: i32, y: i32) -> Option<u8> {
-    let cw = p.cw;
-    let k = (cw as f32 / 720.0).clamp(0.72, 1.3);
-    let s = |v: i32| -> i32 { (v as f32 * k).round() as i32 };
-    let pad = s(18);
-    let cb = s(28);
-    let close_x = cw - pad - cb;
-    let copy_w = s(62);
-    let copy_h = s(28);
-    let copy_x = close_x - s(8) - copy_w;
-    if x >= close_x && x < close_x + cb && y >= s(10) && y < s(10) + cb {
+    let tb = title_btns(p.cw);
+    if x >= tb.close_x && x < tb.close_x + tb.cb && y >= tb.y && y < tb.y + tb.cb {
         return Some(2);
     }
-    if x >= copy_x && x < copy_x + copy_w && y >= s(10) && y < s(10) + copy_h {
+    if x >= tb.copy_x && x < tb.copy_x + tb.copy_w && y >= tb.y && y < tb.y + tb.btn_h {
         return Some(1);
+    }
+    if x >= tb.col_x && x < tb.col_x + tb.col_w && y >= tb.y && y < tb.y + tb.btn_h {
+        return Some(3);
     }
     None
 }
@@ -1014,6 +1051,12 @@ unsafe extern "system" fn pv_wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpar
                     }
                     Some(2) => {
                         win::DestroyWindow(hwnd);
+                    }
+                    Some(3) => {
+                        // Collapse the island's main panel and keep this
+                        // preview open: ask the owner window to collapse.
+                        p.collapse_requests += 1;
+                        win::PostMessageW(p.owner, win::WM_APP_COLLAPSE, 0, 0);
                     }
                     _ => {}
                 }
@@ -1235,6 +1278,7 @@ pub unsafe fn show_note(owner: HWND, note: &mut Note, exe_dir: &Path) -> bool {
     let sh = win::GetSystemMetrics(1);
     let mut pv_state = Box::new(Pv {
         hwnd: 0,
+        owner,
         note: note.clone(),
         exe_dir: exe_dir.to_path_buf(),
         title: note.title.clone(),
@@ -1260,6 +1304,7 @@ pub unsafe fn show_note(owner: HWND, note: &mut Note, exe_dir: &Path) -> bool {
         pending_high: None,
         composing: false,
         edited: false,
+        collapse_requests: 0,
         auto_title: String::new(),
         dragging: false,
         line_h: 16,
@@ -1349,6 +1394,7 @@ mod tests {
         let id = format!("n{}", NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let mut p = Pv {
             hwnd: 0,
+            owner: 0,
             note: Note {
                 id: id.clone(), kind: "text".into(), title: "t".into(),
                 file: format!("notes/{}.txt", id), w: 0, h: 0, code: mono,
@@ -1377,6 +1423,7 @@ mod tests {
             pending_high: None,
             composing: false,
             edited: false,
+            collapse_requests: 0,
             auto_title: "t".into(),
             dragging: false,
             line_h: 16,
@@ -1780,5 +1827,55 @@ mod tests {
         unsafe { p.insert_text("\r\nx\ry\n"); }
         assert_eq!(p.raw, "a\nx\ny\n\nb");
         assert_eq!(p.sel_focus, 6);
+    }
+
+    #[test]
+    fn collapse_button_is_soft_green_left_of_copy_and_requests_collapse() {
+        let tb = title_btns(760);
+        // The green button sits left of 「复制」, with a clear gap between them.
+        assert!(tb.col_x > 0);
+        assert!(tb.col_x + tb.col_w < tb.copy_x);
+        assert!(tb.copy_x + tb.copy_w < tb.close_x);
+        // Hit testing: green button -> 3, copy -> 1, close -> 2, gap -> None.
+        let p = mk_pv("abc", true, 760, 560);
+        let cy = tb.y + tb.btn_h / 2;
+        assert_eq!(hit_btn(&p, tb.col_x + tb.col_w / 2, cy), Some(3));
+        assert_eq!(hit_btn(&p, tb.copy_x + tb.copy_w / 2, cy), Some(1));
+        assert_eq!(hit_btn(&p, tb.close_x + tb.cb / 2, cy), Some(2));
+        assert_eq!(hit_btn(&p, tb.copy_x - 2, cy), None);
+        assert_eq!(hit_btn(&p, 200, 120), None);
+
+        // The button is painted with a soft green fill (green clearly above
+        // red/blue), even in its idle state.
+        let mut p = mk_pv("abc", true, 760, 560);
+        let mut off = Canvas::new(760, 560);
+        p.draw(&mut off);
+        off.flatten_over((20, 24, 34));
+        off.save_bmp("target/collapse_btn.bmp");
+        let bmp = std::fs::read("target/collapse_btn.bmp").unwrap();
+        let px = |x: i32, y: i32| -> (u8, u8, u8) {
+            let i = 54 + (((560 - 1 - y) * 760 + x) * 4) as usize;
+            (bmp[i + 2], bmp[i + 1], bmp[i])
+        };
+        let (r, g, b) = px(tb.col_x + 12, tb.y + 4);
+        assert!(g > r + 40 && g > b + 20, "expected soft green button, got rgb=({r},{g},{b})");
+        // The copy button right next to it stays blue (red below green).
+        let (r2, g2, b2) = px(tb.copy_x + 8, tb.y + 4);
+        assert!(b2 > r2 + 30, "copy button should stay blue, got rgb=({r2},{g2},{b2})");
+
+        // Clicking the green button asks the island to collapse and leaves
+        // the note preview open (no collapse flag / no close here).
+        let _guard = pv_lock();
+        let cx = tb.col_x + tb.col_w / 2;
+        unsafe {
+            PV_PTR = &mut p as *mut Pv;
+            let hwnd: HWND = 0;
+            pv_wndproc(hwnd, win::WM_LBUTTONDOWN, 0, lp(cx, cy));
+            assert_eq!(pv().press, Some(3));
+            pv_wndproc(hwnd, win::WM_LBUTTONUP, 0, lp(cx, cy));
+            assert_eq!(pv().collapse_requests, 1);
+            PV_PTR = ptr::null_mut();
+        }
+        assert_eq!(p.collapse_requests, 1);
     }
 }

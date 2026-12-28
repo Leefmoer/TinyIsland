@@ -1277,6 +1277,23 @@ unsafe fn paste_clipboard(app: &mut App) {
     }
 }
 
+/// Collapse the expanded island back into its thin capsule and cancel any
+/// pending collapse timer (WM_APP_COLLAPSE, sent by the note preview's
+/// 「收起灵动岛」 button while the preview stays open).
+unsafe fn collapse_island(app: &mut App) {
+    app.expanded = false;
+    // Stay disarmed until the cursor leaves the margin, otherwise the
+    // proximity timer would re-expand at once.
+    app.prox_armed = false;
+    app.pinned = false;
+    app.hover = None;
+    app.page = 0;
+    app.tracking = false;
+    win::KillTimer(app.hwnd, TIMER_COLLAPSE);
+    set_window_active(app, false);
+    redraw(app);
+}
+
 unsafe fn preview_note(app: &mut App, idx: usize) {
     let Some(mut note) = app.cfg.notes.get(idx).cloned() else { return };
     let exe_dir = exe_dir_of(app);
@@ -2430,6 +2447,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
         }
         win::WM_APP_UPDATE => {
             on_update_ready(app);
+            0
+        }
+        win::WM_APP_COLLAPSE => {
+            // 「收起灵动岛」 clicked in the note preview: collapse the main
+            // island into its capsule while the preview popup stays open.
+            collapse_island(app);
             0
         }
         win::WM_TIMER => {

@@ -1,11 +1,11 @@
 {
-  "version": "0.3.6",
-  "notes": "修复更换网站/编辑弹窗与便签预览的圆角锯齿；便签文本/代码预览支持直接编辑：光标、退格/Delete/剪切删除、打字输入、中文输入法与 Ctrl+V 粘贴，每次修改实时写回原文件并保留未改动的缩进/Tab/换行风格。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.6/TinyIsland.exe",
+  "version": "0.3.7",
+  "notes": "便签预览标题栏新增淡绿色「收起灵动岛」按钮：一键把灵动岛主面板收成顶部细胶囊，便签预览窗保持打开可继续阅读或编辑。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.7/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.6/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.6/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.7/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.7/TinyIsland.exe"
   ],
-  "sha256": "e041d0ca064d20fb47e58dbde8d2cc2976bc08586a47a7cab20e22d090062a45",
-  "size": 861696
+  "sha256": "ab779bd1d24491f34a9fa7a2ce2201e224c175f62b8f6c68b29bd02207b7b772",
+  "size": 862208
 }
