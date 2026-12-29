@@ -1,11 +1,11 @@
 {
-  "version": "0.3.8",
-  "notes": "修复圆角矩形按钮与弹窗边缘锯齿；便签预览双击选词（不再双击关闭）；预览打开时 Ctrl+V 按鼠标位置分流：在预览窗上粘贴进便签，在灵动岛本体上仍新建便签。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.8/TinyIsland.exe",
+  "version": "0.3.9",
+  "notes": "外观页新增收回后细线宽度滑块并可恢复默认尺寸；常规页移除延迟预设、新增「靠近/点击触发」切换；便签卡片新增复制按钮与「已复制」居中轻提示、支持拖动调整顺序；更换网站弹窗改为置顶不抢焦点；修复部分主题固定按钮图标对比度、隐藏功能标签后释放缓存。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.9/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.8/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.8/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.9/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.9/TinyIsland.exe"
   ],
-  "sha256": "1e79d35f0a23d2f40df47c5e4c839ef18edb134c42cb49eab41086d3a8134c8d",
-  "size": 867328
+  "sha256": "b3c0b04ffbb20a89c3bf34a7b25a007fcf4d06985179bc2835fc2f1649d296fa",
+  "size": 872448
 }

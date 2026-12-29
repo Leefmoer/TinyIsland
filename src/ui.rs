@@ -10,8 +10,12 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
 
-pub const COLLAPSED_W: i32 = 420;
+/// Default visible line width lives in `config::COLLAPSED_LINE_DEFAULT`
+/// (372px, plus 2×24px padding = the original 420px collapsed window).
 pub const COLLAPSED_H: i32 = 28;
+/// Horizontal padding on each side of the collapsed capsule inside the window,
+/// giving the drawn line its soft fade-in/out ends.
+pub const COLLAPSED_PAD: i32 = 24;
 
 // ======================================================================
 // Themes
@@ -234,6 +238,8 @@ pub enum Action {
     Close,
     /// Left click a sticky note → big preview.
     Note(usize),
+    /// Top-right copy button on a sticky note.
+    NoteCopy(usize),
     /// Bottom-right × on a sticky note.
     NoteDel(usize),
     /// Toolbar: paste clipboard as a new note.
@@ -281,6 +287,8 @@ pub struct DragView {
     pub tab: Option<usize>,
     /// True while dragging a common-website card (sites page) instead of a desktop icon.
     pub is_site: bool,
+    /// True while dragging a sticky-note card to reorder it.
+    pub is_note: bool,
 }
 
 pub struct IconView {
@@ -316,6 +324,8 @@ pub struct RenderInput<'a> {
     pub scale: f32,
     /// Active in-island drag reorder, if any (used by the desktop-icons page).
     pub drag: Option<DragView>,
+    /// Transient centre hint pill (e.g. 「已复制」); purely visual, adds no hits.
+    pub hint: Option<&'a str>,
 }
 
 pub fn scale_px(v: i32, scale: f32) -> i32 {
@@ -328,6 +338,12 @@ pub fn expanded_w(cfg: &Config, sc: f32) -> i32 {
 
 pub fn expanded_h(cfg: &Config, sc: f32) -> i32 {
     scale_px(cfg.height(), sc)
+}
+
+/// Collapsed window width: the configured visible line length plus padding on
+/// both sides.
+pub fn collapsed_w(cfg: &Config, sc: f32) -> i32 {
+    scale_px(cfg.collapsed_w() + 2 * COLLAPSED_PAD, sc)
 }
 
 /// Clamp the island window to the primary screen so a small display, high DPI
@@ -1566,7 +1582,12 @@ fn icon_button(c: &mut Canvas, look: &Look, x: i32, y: i32, s: i32,
     if is_close && hovered {
         look.text
     } else if active {
-        look.accent
+        // Accent-filled icon buttons (the 5 flat-accent themes) need the
+        // contrasting on_accent ink; the other themes fill with accent_bg.
+        match look.theme {
+            Theme::Vinyl | Theme::Washi | Theme::Neon | Theme::Phosphor | Theme::Blueprint => look.on_accent,
+            _ => look.accent,
+        }
     } else if hovered {
         match look.theme {
             Theme::Glass | Theme::Pixel | Theme::Anime => look.accent,
@@ -1866,65 +1887,6 @@ fn draw_divider(c: &mut Canvas, look: &Look, x: i32, y: i32, w: i32, sc: f32) {
     }
 }
 
-fn header_ornament(c: &mut Canvas, look: &Look, w: i32, sc: f32) {
-    let cx = w / 2;
-    let cy = scale_px(26, sc);
-    match look.theme {
-        Theme::Pixel => {
-            let d = scale_px(4, sc).max(2);
-            let t = scale_px(1, sc).max(1);
-            c.rect(cx - d, cy, d * 2 + 1, t + 1, look.accent, 255);
-            c.rect(cx, cy - d, t, d * 2 + 1, look.accent, 255);
-            let s2 = scale_px(2, sc).max(2);
-            c.rect(cx - scale_px(24, sc), cy - s2, s2, s2, look.accent2, 255);
-            c.rect(cx + scale_px(22, sc), cy - scale_px(6, sc), s2, s2, (255, 150, 200), 255);
-            c.rect(cx + scale_px(26, sc), cy + scale_px(4, sc), s2, s2, look.accent, 255);
-        }
-        Theme::Anime => {
-            let fs = scale_px(15, sc).max(11);
-            c.text_cy(cx, cy, "♥", fs, win::FW_NORMAL, (255, 120, 180), 1);
-            let fs2 = scale_px(13, sc).max(10);
-            c.text_cy(cx - scale_px(24, sc), cy, "✦", fs2, win::FW_NORMAL, (255, 196, 80), 1);
-            c.text_cy(cx + scale_px(24, sc), cy, "✦", fs2, win::FW_NORMAL, (120, 180, 255), 1);
-        }
-        Theme::Mecha => {
-            let d = scale_px(5, sc).max(3);
-            let t = scale_px(1, sc).max(1);
-            c.line(cx - d, cy, cx, cy - d, look.accent2, 255, t);
-            c.line(cx, cy - d, cx + d, cy, look.accent2, 255, t);
-            c.line(cx + d, cy, cx, cy + d, look.accent2, 255, t);
-            c.line(cx, cy + d, cx - d, cy, look.accent2, 255, t);
-            c.rect(cx - t, cy - t, t * 2, t * 2, look.accent, 255);
-        }
-        Theme::Vinyl => {
-            let rad = scale_px(5, sc).max(3);
-            c.border_round_rect(cx - rad, cy - rad, rad * 2 + 1, rad * 2 + 1,
-                rad, look.accent, 255, (46, 40, 38), 255, 1);
-            c.rect(cx, cy, 1, 1, look.accent2, 255);
-        }
-        Theme::Washi => {
-            let d = scale_px(7, sc).max(4);
-            c.rect(cx - d / 2, cy - d / 2, d, d, look.accent, 255);
-            c.rect(cx - d / 2 + 1, cy - d / 2 + 1, d - 2, d - 2, look.panel, 255);
-        }
-        Theme::Neon => {
-            let d = scale_px(4, sc).max(2);
-            c.border_round_rect(cx - d / 2, cy - d / 2, d, d, d / 2,
-                look.accent, 255, (140, 60, 104), 255, 1);
-        }
-        Theme::Phosphor => {
-            let d = scale_px(4, sc).max(2);
-            c.rect(cx - d / 2, cy - d / 2, d, d, look.accent, 255);
-        }
-        Theme::Blueprint => {
-            let d = scale_px(5, sc).max(3);
-            c.rect(cx - d, cy, d * 2 + 1, 1, look.accent, 255);
-            c.rect(cx, cy - d, 1, d * 2 + 1, look.accent, 255);
-        }
-        _ => {}
-    }
-}
-
 /// Panel body + per-theme decoration. Always called on a cleared canvas.
 fn draw_panel(c: &mut Canvas, w: i32, h: i32, look: &Look, sc: f32) {
     let r = scale_px(look.panel_r, sc);
@@ -2172,7 +2134,7 @@ pub fn draw(hwnd: HWND, input: &RenderInput<'_>) -> Vec<Hit> {
     let (w, h) = if input.expanded {
         (expanded_w(input.config, sc), expanded_h(input.config, sc))
     } else {
-        (scale_px(COLLAPSED_W, sc), scale_px(COLLAPSED_H, sc))
+        (collapsed_w(input.config, sc), scale_px(COLLAPSED_H, sc))
     };
     let mut c = Canvas::new(w, h);
     if !input.expanded {
@@ -2191,7 +2153,7 @@ fn draw_collapsed(c: &mut Canvas, look: &Look, sc: f32) {
     c.clear(0);
     let w = c.w;
     let line_h = scale_px(3, sc).max(2);
-    let pad = scale_px(24, sc);
+    let pad = scale_px(COLLAPSED_PAD, sc);
     // Invisible 1/255 alpha floor over the capsule strip keeps the whole bar
     // hoverable between Pixel-theme blocks while staying visually transparent.
     c.rect(pad, 0, (w - 2 * pad).max(1), line_h.min(c.h), (0, 0, 0), 1);
@@ -2287,7 +2249,6 @@ fn draw_expanded(c: &mut Canvas, input: &RenderInput<'_>, sc: f32) {
     c.text_cy(close_x + btn / 2, btn_y + btn / 2, "×", scale_px(17, sc), win::FW_NORMAL, fg, 1);
     c.hit(close_x, btn_y, btn, btn, Action::Close);
 
-    header_ornament(c, &look, w, sc);
     draw_divider(c, &look, scale_px(12, sc), hh, w - scale_px(24, sc), sc);
 
     let content_y = hh + scale_px(6, sc);
@@ -2297,6 +2258,30 @@ fn draw_expanded(c: &mut Canvas, input: &RenderInput<'_>, sc: f32) {
         2 => draw_todos(c, input, &look, content_y, sc),
         _ => draw_notes(c, input, &look, content_y, sc),
     }
+
+    // Centre hint floats above the page content (drawn last, no hit region so
+    // it never steals clicks from the cards underneath it).
+    if let Some(hint) = input.hint {
+        draw_center_hint(c, &look, hint, sc);
+    }
+}
+
+/// Short-lived themed pill centred in the island, e.g. 「已复制」 after copying a note.
+fn draw_center_hint(c: &mut Canvas, look: &Look, text: &str, sc: f32) {
+    let fs = scale_px(13, sc);
+    let icon = scale_px(12, sc).max(8);
+    let gap = scale_px(6, sc);
+    let tw = c.text_width(text, fs, win::FW_SEMIBOLD);
+    let pw = (icon + gap + tw + scale_px(36, sc)).max(scale_px(88, sc)).min(c.w);
+    let ph = scale_px(38, sc).min(c.h);
+    let x = ((c.w - pw) / 2).max(0);
+    let y = ((c.h - ph) / 2).max(0);
+    crate::menu::draw_panel_bg(c, look, x, y, pw, ph, sc);
+    let content_w = icon + gap + tw;
+    let ix = x + (pw - content_w) / 2;
+    let cy = y + ph / 2;
+    c.glyph(ix + icon / 2, cy, 0xE73E, icon, look.accent);
+    c.text_cy(ix + icon + gap, cy + 1, text, fs, win::FW_SEMIBOLD, look.text, 0);
 }
 
 fn draw_pin(c: &mut Canvas, cx: i32, cy: i32, col: (u8, u8, u8), sc: f32, pinned: bool) {
@@ -2817,6 +2802,7 @@ fn draw_notes(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
     let gap = scale_px(10, sc);
     let notes = &input.config.notes;
     let total = notes.len();
+    let drag = input.drag.as_ref().filter(|d| d.is_note);
 
     // ---- toolbar ----
     let tb_h = scale_px(28, sc);
@@ -2838,7 +2824,7 @@ fn draw_notes(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
     if total == 0 {
         c.text_cy(pad, tb_y + tb_h / 2, "剪贴板便签", fs_t, win::FW_SEMIBOLD, look.text, 0);
     } else {
-        let info = format!("共 {} 条 · 左键预览 · 右键复制/重命名", total);
+        let info = format!("共 {} 条 · 左键预览 · 拖动换位置 · 右键复制/重命名", total);
         c.text_cy(pad, tb_y + tb_h / 2, &info, fs_t, win::FW_NORMAL, look.sub, 0);
     }
 
@@ -2880,15 +2866,27 @@ fn draw_notes(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
             let x = pad + col * (card_w + gap);
             let y = grid_top + row * (card_h + gap);
             let note = &notes[idx];
-            let hovered = is_hovered(c, |a| {
-                matches!(a, Action::Note(k) | Action::NoteDel(k) if *k == idx)
+            // The dragged card leaves a placeholder slot behind; the floating
+            // ghost is painted over the grid after the loop.
+            if drag.and_then(|d| d.idx) == Some(idx) {
+                card_box(c, look, x, y, card_w, card_h, false, sc);
+                c.hit(x, y, card_w, card_h, Action::Note(idx));
+                continue;
+            }
+            let is_target = drag.and_then(|d| d.target) == Some(idx);
+            let hovered = is_target || is_hovered(c, |a| {
+                matches!(a, Action::Note(k) | Action::NoteCopy(k) | Action::NoteDel(k) if *k == idx)
             });
             card_box(c, look, x, y, card_w, card_h, hovered, sc);
+            if is_target {
+                target_frame(c, look, x, y, card_w, card_h, sc);
+            }
 
             let inner_x = x + in_pad;
             let inner_y = y + in_pad;
             let inner_w = card_w - 2 * in_pad;
             let inner_h = card_h - 2 * in_pad - title_h - scale_px(2, sc);
+            let copy_sz = scale_px(20, sc);
 
             if note.kind == "image" {
                 let thumb = input.note_thumbs.get(idx).and_then(|t| t.as_ref());
@@ -2914,7 +2912,13 @@ fn draw_notes(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
                 let max_w = inner_w - scale_px(4, sc);
                 if let Some(lines) = lines {
                     for (li, raw) in lines.iter().take(nlines).enumerate() {
-                        let txt = c.ellipsis_face(raw, fs_txt, win::FW_NORMAL, max_w, face);
+                        // Leave room for the top-right copy button on the first lines.
+                        let lw = if li < 2 {
+                            (max_w - copy_sz - scale_px(2, sc)).max(scale_px(24, sc))
+                        } else {
+                            max_w
+                        };
+                        let txt = c.ellipsis_face(raw, fs_txt, win::FW_NORMAL, lw, face);
                         let ty = inner_y + li as i32 * line_h;
                         c.text_face(inner_x, ty, &txt, fs_txt, win::FW_NORMAL, color, 0, face);
                     }
@@ -2932,12 +2936,31 @@ fn draw_notes(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
                 }
             }
 
+            // Register the whole-card hit first so the copy/delete buttons
+            // added afterwards stay on top in reverse hit-testing.
+            c.hit(x, y, card_w, card_h, Action::Note(idx));
+
+            // top-right copy button
+            let copy_hover = is_hovered(c, |a| matches!(a, Action::NoteCopy(k) if *k == idx));
+            let cbx = x + card_w - in_pad - copy_sz;
+            let cby = inner_y - scale_px(1, sc);
+            let cbr = scale_px(5, sc);
+            if copy_hover {
+                c.rr(cbx, cby, copy_sz, copy_sz, cbr, look.accent, 1.0);
+            } else {
+                c.rr(cbx, cby, copy_sz, copy_sz, cbr, look.btn, 0.88);
+                c.glass(cbx, cby, copy_sz, copy_sz, cbr, (0, 0, 0), 0.0, look.btn_bd, 0.75, 1);
+            }
+            c.glyph(cbx + copy_sz / 2, cby + copy_sz / 2 + 1, 0xE8C8,
+                scale_px(11, sc).max(8),
+                if copy_hover { look.on_accent } else { look.sub });
+            c.hit(cbx, cby, copy_sz, copy_sz, Action::NoteCopy(idx));
+
             // footer title
             let max_title_w = inner_w - scale_px(20, sc);
             let title = c.ellipsis(&note.title, fs_title, win::FW_SEMIBOLD, max_title_w);
             c.text_cy(inner_x, y + card_h - scale_px(15, sc), &title, fs_title, win::FW_SEMIBOLD,
                 look.text, 0);
-            c.hit(x, y, card_w, card_h, Action::Note(idx));
 
             // bottom-right × delete button
             let del_hover = is_hovered(c, |a| matches!(a, Action::NoteDel(k) if *k == idx));
@@ -2957,6 +2980,20 @@ fn draw_notes(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
         }
         draw_pager(c, look, input.hover, grid_bottom + scale_px(8, sc), page, pages, total,
             "条便签", sc, false);
+
+        // Floating ghost card that follows the cursor while dragging a note.
+        if let Some(d) = drag {
+            let gw = card_w.min(scale_px(210, sc)).max(scale_px(110, sc));
+            let gh = scale_px(54, sc).min(card_h).max(scale_px(40, sc));
+            let gx = (d.x - gw / 2).clamp(2, (c.w - gw - 2).max(2));
+            let gy = (d.y - gh / 2).clamp(2, (c.h - gh - 2).max(2));
+            c.shadow(gx, gy, gw, gh, scale_px(look.card_r, sc), 0.75);
+            card_box(c, look, gx, gy, gw, gh, true, sc);
+            let gfs = scale_px(11, sc);
+            let gtitle = c.ellipsis(&d.name, gfs, win::FW_SEMIBOLD, gw - scale_px(20, sc));
+            c.text_cy(gx + scale_px(10, sc), gy + gh / 2, &gtitle, gfs, win::FW_SEMIBOLD,
+                look.text, 0);
+        }
     }
 }
 
@@ -2999,13 +3036,34 @@ mod preview_tests {
             site_tab: 0, page: 0, hover: None, hover_action: None, websites: &cfg.websites, favicons: &favicons,
             config: cfg, icons: &[], note_thumbs: thumbs, note_previews: previews,
             todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0,
-            drag: None,
+            drag: None, hint: None,
         };
         let mut c = Canvas::new(expanded_w(cfg, 1.0), expanded_h(cfg, 1.0));
         draw_expanded(&mut c, &input, 1.0);
         let p = format!("{}/island_{}_{}.bmp", std::env::temp_dir().display(), theme_id, main_tab);
         c.save_bmp(&p);
         println!("saved {}", p);
+    }
+
+    #[test]
+    fn pinned_icon_button_glyph_contrasts_on_accent_filled_themes() {
+        // 黑胶唱盘 / 和纸手账 / 霓虹灯箱 / 磷光终端 / 蓝图图纸 fill the active
+        // icon button with `accent`, so the glyph must switch to `on_accent`
+        // (otherwise the pin button becomes a solid coloured square).
+        for id in ["vinyl", "washi", "neon", "phosphor", "blueprint"] {
+            let look = Theme::from_id(id).look();
+            let mut c = Canvas::new(40, 40);
+            let fg = icon_button(&mut c, &look, 4, 4, 30, true, false, false, 1.0);
+            assert_eq!(fg, look.on_accent, "{id}: active glyph should be on_accent");
+            assert_ne!(fg, look.accent, "{id}: active glyph must not blend into the accent fill");
+        }
+        // The soft accent_bg themes keep the accent glyph.
+        for id in ["glass", "pixel", "mecha", "wasteland", "anime"] {
+            let look = Theme::from_id(id).look();
+            let mut c = Canvas::new(40, 40);
+            let fg = icon_button(&mut c, &look, 4, 4, 30, true, false, false, 1.0);
+            assert_eq!(fg, look.accent, "{id}: active glyph stays accent");
+        }
     }
 
     #[test]
@@ -3017,7 +3075,7 @@ mod preview_tests {
             site_tab: 0, page: 0, hover: None, hover_action,
             websites: &cfg.websites, favicons: &favicons,
             config: &cfg, icons: &[], note_thumbs: &[], note_previews: &[],
-            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None,
+            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None,
         };
         let (w, h) = (expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
         let mut base_c = Canvas::new(w, h);
@@ -3044,6 +3102,108 @@ mod preview_tests {
                 }
             }
             assert!(diff > 40, "{:?} hover should visibly highlight ({} changed pixels)", t, diff);
+        }
+    }
+
+    #[test]
+    fn collapsed_width_follows_config_and_default_keeps_old_size() {
+        let mut cfg = Config::default();
+        assert_eq!(collapsed_w(&cfg, 1.0), 420, "默认配置保持 420px 窗口宽度");
+        assert_eq!(collapsed_w(&cfg, 2.0), 840, "DPI 缩放同步放大收回窗口");
+        cfg.collapsed_width = 500;
+        assert_eq!(collapsed_w(&cfg, 1.0), 500 + 2 * COLLAPSED_PAD);
+        cfg.collapsed_width = 99999;
+        assert_eq!(collapsed_w(&cfg, 1.0),
+            crate::config::COLLAPSED_LINE_MAX + 2 * COLLAPSED_PAD);
+    }
+
+    #[test]
+    fn center_hint_paints_a_centred_pill_without_stealing_hits() {
+        let mut cfg = base("glass");
+        let (th, pv) = demo_notes(&mut cfg);
+        let favicons: Vec<HICON> = vec![0; cfg.websites.len()];
+        let mk = |hint: Option<&'static str>| RenderInput {
+            expanded: true, pinned: false, main_tab: 3, icon_tab: 0, site_tab: 0, page: 0,
+            hover: None, hover_action: None, websites: &cfg.websites, favicons: &favicons,
+            config: &cfg, icons: &[], note_thumbs: &th, note_previews: &pv,
+            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint,
+        };
+        let (w, h) = (expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
+        let mut plain = Canvas::new(w, h);
+        draw_expanded(&mut plain, &mk(None), 1.0);
+        let mut shown = Canvas::new(w, h);
+        draw_expanded(&mut shown, &mk(Some("已复制")), 1.0);
+
+        // The overlay must not change the hit map (it is click-through).
+        let acts = |c: &Canvas| c.hits.iter().map(|x| x.action.clone()).collect::<Vec<_>>();
+        assert_eq!(acts(&plain), acts(&shown), "hint must not add or remove hit regions");
+
+        // Find the changed pixels; they must form a compact pill around the centre.
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, -1, -1);
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                let a = plain.alpha[i];
+                let b = shown.alpha[i];
+                let diff = a != b || unsafe {
+                    *plain.bits.add(i * 4) != *shown.bits.add(i * 4)
+                        || *plain.bits.add(i * 4 + 1) != *shown.bits.add(i * 4 + 1)
+                        || *plain.bits.add(i * 4 + 2) != *shown.bits.add(i * 4 + 2)
+                };
+                if diff {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        assert!(max_x >= min_x && max_y >= min_y, "hint must paint something");
+        let cx = (min_x + max_x) / 2;
+        let cy = (min_y + max_y) / 2;
+        assert!((cx - w / 2).abs() <= 4, "hint not horizontally centred: cx={cx}, w={w}");
+        assert!((cy - h / 2).abs() <= 8, "hint not vertically centred: cy={cy}, h={h}");
+        assert!((max_x - min_x) <= 200 && (max_y - min_y) <= 100,
+            "hint pill too large: {}x{}", max_x - min_x, max_y - min_y);
+    }
+
+    #[test]
+    fn note_cards_have_their_own_copy_button() {
+        let mut cfg = base("glass");
+        let (th, pv) = demo_notes(&mut cfg);
+        let favicons: Vec<HICON> = vec![0; cfg.websites.len()];
+        let input = RenderInput {
+            expanded: true, pinned: false, main_tab: 3, icon_tab: 0, site_tab: 0, page: 0,
+            hover: None, hover_action: None, websites: &cfg.websites, favicons: &favicons,
+            config: &cfg, icons: &[], note_thumbs: &th, note_previews: &pv,
+            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None,
+        };
+        let mut c = Canvas::new(expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
+        draw_expanded(&mut c, &input, 1.0);
+        let find = |act: &Action| c.hits.iter().find(|h| &h.action == act);
+        for i in 0..cfg.notes.len() {
+            let card = find(&Action::Note(i)).expect("card hit");
+            let copy = find(&Action::NoteCopy(i)).expect("copy button hit");
+            let del = find(&Action::NoteDel(i)).expect("delete button hit");
+            assert!(copy.x >= card.x && copy.y >= card.y
+                && copy.x + copy.w <= card.x + card.w && copy.y + copy.h <= card.y + card.h,
+                "copy button must stay inside card {i}");
+            // Copy (top-right) and delete (bottom-right) never overlap.
+            let overlap = copy.x < del.x + del.w && del.x < copy.x + copy.w
+                && copy.y < del.y + del.h && del.y < copy.y + copy.h;
+            assert!(!overlap, "copy and delete buttons overlap on card {i}");
+        }
+        // Hit-testing picks the top-most button, not the card underneath.
+        let top_at = |x: i32, y: i32| c.hits.iter().rev()
+            .find(|h| x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)
+            .map(|h| h.action.clone());
+        for i in 0..cfg.notes.len() {
+            let copy = find(&Action::NoteCopy(i)).unwrap();
+            let del = find(&Action::NoteDel(i)).unwrap();
+            assert_eq!(top_at(copy.x + copy.w / 2, copy.y + copy.h / 2),
+                Some(Action::NoteCopy(i)), "copy button must win over card hit");
+            assert_eq!(top_at(del.x + del.w / 2, del.y + del.h / 2),
+                Some(Action::NoteDel(i)), "delete button must win over card hit");
         }
     }
 
@@ -3088,7 +3248,7 @@ mod preview_tests {
                         site_tab: 0, page: 0, hover: None, hover_action: None, websites: &cfg.websites,
                         favicons: &favicons, config: &cfg, icons: &[], note_thumbs: &th,
                         note_previews: &pv, todo_show_done: true,
-                        now_ms: 1_797_000_000_000, scale: 1.0, drag: None,
+                        now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None,
                     };
                     let mut c = Canvas::new(w, h);
                     draw_expanded(&mut c, &input, 1.0);
@@ -3163,7 +3323,7 @@ mod preview_tests {
             site_tab: 0, page: 0, hover: None, hover_action: None,
             websites: &cfg.websites, favicons: &favicons,
             config: &cfg, icons: &[], note_thumbs: &[], note_previews: &[],
-            todo_show_done: true, now_ms: now, scale: 1.0, drag: None,
+            todo_show_done: true, now_ms: now, scale: 1.0, drag: None, hint: None,
         };
         let mut c = Canvas::new(expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
         draw_expanded(&mut c, &input, 1.0);

@@ -41,9 +41,12 @@ enum Act {
     SiteNew,
     SiteSave,
     SiteDel,
-    Preset(u32),
+    /// Expansion trigger: true = click the collapsed capsule, false = hover near it.
+    ExpandTrigger(bool),
     SliderW,
     SliderH,
+    /// Width of the thin collapsed capsule line (px).
+    SliderCollapsed,
     /// Collapsed-island proximity trigger margin (px).
     SliderProx,
     ThemePick(usize),
@@ -103,6 +106,7 @@ struct State {
     site_list_rect: (i32, i32, i32, i32),
     slider_w: (i32, i32),
     slider_h: (i32, i32),
+    slider_cw: (i32, i32),
     slider_prox: (i32, i32),
     slider_toast: (i32, i32),
     drag: Option<Act>,
@@ -222,6 +226,7 @@ struct Out {
     site_list: (i32, i32, i32, i32),
     slider_w: (i32, i32),
     slider_h: (i32, i32),
+    slider_cw: (i32, i32),
     slider_prox: (i32, i32),
     slider_toast: (i32, i32),
 }
@@ -438,43 +443,59 @@ fn paint_general(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0
         ("开启", Act::HoverTab(true), v.work.hover_switch_tab),
         ("关闭", Act::HoverTab(false), !v.work.hover_switch_tab));
 
-    // ---- 鼠标靠近触发展开 ----
+    // ---- 触发展开方式 ----
     let c3y = c2y + c2h + p(8);
-    let c3h = p(118);
+    let click_mode = v.work.expand_on_click;
+    let c3h = if click_mode { p(88) } else { p(118) };
     draw_card(c, cx0, c3y, w, c3h, p(14));
     card_icon(c, cx0 + p(34), c3y + p(34), p(17), 0xE7C9);
-    c.text(tx, c3y + p(13), "鼠标靠近触发展开", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
-    c.text(tx, c3y + p(35), "缩起时，光标进入灵动岛外围多少像素内自动展开（0 = 只有贴到顶部细条上才展开）",
-        fs(11), win::FW_NORMAL, C_MUTED, 0);
-    out.slider_prox = paint_slider(c, v, out, cx0 + p(16), c3y + p(58), w - p(32),
-        "靠近触发距离", v.work.hover_expand_px, config::PROX_MIN, config::PROX_MAX, "px", Act::SliderProx);
+    c.text(tx, c3y + p(13), "触发展开方式", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    let c3desc = if click_mode {
+        "缩起时，点击顶部细条才展开（不点不会自动弹出）"
+    } else {
+        "缩起时，光标进入下方感应距离内自动展开"
+    };
+    c.text(tx, c3y + p(35), c3desc, fs(11), win::FW_NORMAL, C_MUTED, 0);
+    {
+        // 靠近触发 / 点击触发 (default 靠近触发)
+        let bw = p(76);
+        let gap = p(7);
+        let bx0 = ir - (bw * 2 + gap);
+        let by = c3y + p(14);
+        let bh = p(30);
+        for (i, (label, act, active)) in [
+            ("靠近触发", Act::ExpandTrigger(false), !click_mode),
+            ("点击触发", Act::ExpandTrigger(true), click_mode),
+        ].into_iter().enumerate() {
+            let bx = bx0 + i as i32 * (bw + gap);
+            draw_btn(c, bx, by, bw, bh, p(8), label, fs(11), Kind::Seg,
+                v.hot.as_ref() == Some(&act), active, v.press.as_ref() == Some(&act));
+            out.hit(bx, by, bw, bh, act);
+        }
+    }
+    if click_mode {
+        c.text(cx0 + p(16), c3y + p(60), "点击顶部细条展开，鼠标移出后按下方延迟自动收回",
+            fs(12), win::FW_NORMAL, C_SUB, 0);
+    } else {
+        out.slider_prox = paint_slider(c, v, out, cx0 + p(16), c3y + p(58), w - p(32),
+            "靠近触发距离", v.work.hover_expand_px, config::PROX_MIN, config::PROX_MAX, "px", Act::SliderProx);
+    }
 
     // ---- 自动收回延迟 ----
     let c4y = c3y + c3h + p(8);
-    let c4h = p(108);
+    let c4h = p(68);
     draw_card(c, cx0, c4y, w, c4h, p(14));
     card_icon(c, cx0 + p(34), c4y + p(34), p(17), 0xE916);
-    c.text(tx, c4y + p(13), "鼠标移出后自动收回延迟", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
-    c.text(tx, c4y + p(35), "灵动岛展开后，光标离开多久自动收起", fs(11), win::FW_NORMAL, C_MUTED, 0);
+    c.text(tx, c4y + p(12), "鼠标移出后自动收回延迟", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, c4y + p(34), "灵动岛展开后，光标离开多久自动收起", fs(11), win::FW_NORMAL, C_MUTED, 0);
     {
         let fh = p(32);
         let fw = p(78);
         let fx = ir - p(34) - fw;
-        let fy = c4y + p(16);
+        let fy = c4y + (c4h - fh) / 2;
         draw_field(c, fx, fy, fw, fh, p(9), v.editing == Some(F_DELAY));
         out.fields.push((F_DELAY, (fx, fy, fw, fh)));
         c.text_cy(fx + fw + p(8), fy + fh / 2, "毫秒", fs(11), win::FW_NORMAL, C_SUB, 0);
-    }
-    let py = c4y + p(64);
-    let mut px = cx0 + p(16);
-    for preset in [150u32, 280, 450, 800] {
-        let act = Act::Preset(preset);
-        let cw = p(70);
-        draw_btn(c, px, py, cw, p(30), p(8), &format!("{} ms", preset), fs(11), Kind::Seg,
-            v.hot.as_ref() == Some(&act), v.work.collapse_delay_ms == preset,
-            v.press.as_ref() == Some(&act));
-        out.hit(px, py, cw, p(30), act);
-        px += cw + p(7);
     }
 
     // ---- 全屏时隐藏 ----
@@ -568,18 +589,20 @@ fn paint_look(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: i
 
     // ---- 灵动岛尺寸 ----
     let c2y = c1y + c1h + p(10);
-    let c2h = p(204);
+    let c2h = p(266);
     draw_card(c, cx0, c2y, w, c2h, p(14));
     card_icon(c, cx0 + p(34), c2y + p(34), p(17), 0xE740);
     c.text(tx, c2y + p(13), "灵动岛尺寸", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
-    c.text(tx, c2y + p(35), "拖动滑块调整展开后的窗口宽高", fs(11), win::FW_NORMAL, C_MUTED, 0);
+    c.text(tx, c2y + p(35), "拖动滑块调整展开后的窗口宽高与收回后的细线宽度",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
     {
         let rw = p(104);
         let rh = p(28);
         let rx = ir - rw;
         let ry = c2y + p(20);
         let is_default = v.work.island_width == config::ISLAND_W_DEFAULT
-            && v.work.island_height == config::ISLAND_H_DEFAULT;
+            && v.work.island_height == config::ISLAND_H_DEFAULT
+            && v.work.collapsed_width == config::COLLAPSED_LINE_DEFAULT;
         draw_btn(c, rx, ry, rw, rh, p(8), "恢复默认尺寸", fs(11), Kind::Seg,
             v.hot.as_ref() == Some(&Act::ResetSize), is_default,
             v.press.as_ref() == Some(&Act::ResetSize));
@@ -591,6 +614,8 @@ fn paint_look(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: i
         config::ISLAND_W_MIN, config::ISLAND_W_MAX, "px", Act::SliderW);
     out.slider_h = paint_slider(c, v, out, sx, c2y + p(128), sw_, "扩展高度", v.work.height(),
         config::ISLAND_H_MIN, config::ISLAND_H_MAX, "px", Act::SliderH);
+    out.slider_cw = paint_slider(c, v, out, sx, c2y + p(190), sw_, "收回后细线宽度", v.work.collapsed_w(),
+        config::COLLAPSED_LINE_MIN, config::COLLAPSED_LINE_MAX, "px", Act::SliderCollapsed);
 }
 
 #[inline(never)]
@@ -1077,9 +1102,9 @@ unsafe fn exec(st: &mut State, act: Act) {
                 set_status(st, "请先在列表中选中要删除的网站", false);
             }
         }
-        Act::Preset(ms) => {
-            st.work.collapse_delay_ms = ms;
-            set_text(hwnd, F_DELAY, &ms.to_string());
+        Act::ExpandTrigger(click) => {
+            st.work.expand_on_click = click;
+            preview_changed(st);
             invalidate(st);
         }
         Act::ThemePick(i) => {
@@ -1171,10 +1196,11 @@ unsafe fn exec(st: &mut State, act: Act) {
         Act::ResetSize => {
             st.work.island_width = config::ISLAND_W_DEFAULT;
             st.work.island_height = config::ISLAND_H_DEFAULT;
+            st.work.collapsed_width = config::COLLAPSED_LINE_DEFAULT;
             preview_changed(st);
             invalidate(st);
         }
-        Act::SliderW | Act::SliderH | Act::SliderProx => {}
+        Act::SliderW | Act::SliderH | Act::SliderCollapsed | Act::SliderProx => {}
         Act::Save => {
             if let Ok(d) = get_text(hwnd, F_DELAY).trim().parse::<u32>() {
                 st.work.collapse_delay_ms = d.clamp(80, 5000);
@@ -1183,6 +1209,7 @@ unsafe fn exec(st: &mut State, act: Act) {
             st.work.site_cols = st.work.site_cols.clamp(2, 5);
             st.work.island_width = st.work.width();
             st.work.island_height = st.work.height();
+            st.work.collapsed_width = st.work.collapsed_w();
             st.work.todo_toast_secs = st.work.toast_secs();
             st.work.todo_default_remind_min = st.work.todo_default_remind_min.min(config::REMIND_MAX_MIN);
             if !config::THEMES.contains(&st.work.theme.as_str()) {
@@ -1211,6 +1238,7 @@ unsafe fn apply_slider(st: &mut State, act: Act, x: i32, force: bool) {
     let (geom, min, max, step) = match act {
         Act::SliderW => (st.slider_w, config::ISLAND_W_MIN, config::ISLAND_W_MAX, 10),
         Act::SliderH => (st.slider_h, config::ISLAND_H_MIN, config::ISLAND_H_MAX, 2),
+        Act::SliderCollapsed => (st.slider_cw, config::COLLAPSED_LINE_MIN, config::COLLAPSED_LINE_MAX, 4),
         Act::SliderProx => (st.slider_prox, config::PROX_MIN, config::PROX_MAX, 1),
         Act::SliderToast => (st.slider_toast, config::TOAST_SECS_MIN as i32, config::TOAST_SECS_MAX as i32, 1),
         _ => return,
@@ -1223,6 +1251,7 @@ unsafe fn apply_slider(st: &mut State, act: Act, x: i32, force: bool) {
     let cur = match act {
         Act::SliderW => st.work.island_width,
         Act::SliderH => st.work.island_height,
+        Act::SliderCollapsed => st.work.collapsed_width,
         Act::SliderToast => st.work.todo_toast_secs as i32,
         _ => st.work.hover_expand_px,
     };
@@ -1231,6 +1260,7 @@ unsafe fn apply_slider(st: &mut State, act: Act, x: i32, force: bool) {
         match act {
             Act::SliderW => st.work.island_width = v,
             Act::SliderH => st.work.island_height = v,
+            Act::SliderCollapsed => st.work.collapsed_width = v,
             Act::SliderToast => st.work.todo_toast_secs = v as u32,
             _ => st.work.hover_expand_px = v,
         }
@@ -1298,7 +1328,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             if st.focus_field == Some(id) { st.focus_field = None; }
             invalidate(st);
         } else if id == F_DELAY && code == 0x0300 {
-            // EN_CHANGE on delay field: refresh preset highlight live
+            // EN_CHANGE on delay field: repaint the field's focused look live
             invalidate(st);
         }
         return 0;
@@ -1356,7 +1386,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             let x = (lparam & 0xffff) as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as i16 as i32;
             let h = hit_test(&st.hits, x, y);
-            if matches!(h, Some(Act::SliderW) | Some(Act::SliderH) | Some(Act::SliderProx) | Some(Act::SliderToast)) {
+            if matches!(h, Some(Act::SliderW) | Some(Act::SliderH) | Some(Act::SliderCollapsed) | Some(Act::SliderProx) | Some(Act::SliderToast)) {
                 let act = h.unwrap();
                 st.drag = Some(act.clone());
                 apply_slider(st, act, x, true);
@@ -1444,7 +1474,7 @@ impl State {
         let k = (cw as f32 / BASE_W).min(ch as f32 / BASE_H).clamp(0.55, 1.6);
         self.k = k;
 
-        // Live-sync the delay field so preset chips highlight while typing.
+        // Live-sync the delay field so the live preview follows typing.
         if self.page == PAGE_GENERAL {
             if let Ok(d) = get_text(self.hwnd, F_DELAY).trim().parse::<u32>() {
                 self.work.collapse_delay_ms = d.clamp(80, 5000);
@@ -1481,6 +1511,7 @@ impl State {
         self.site_list_rect = out.site_list;
         self.slider_w = out.slider_w;
         self.slider_h = out.slider_h;
+        self.slider_cw = out.slider_cw;
         self.slider_prox = out.slider_prox;
         self.slider_toast = out.slider_toast;
 
@@ -1628,6 +1659,7 @@ pub unsafe fn open_settings_at(owner: HWND, cfg: &Config, start_page: usize) -> 
         site_list_rect: (0, 0, 0, 0),
         slider_w: (0, 0),
         slider_h: (0, 0),
+        slider_cw: (0, 0),
         slider_prox: (0, 0),
         slider_toast: (0, 0),
         drag: None,
@@ -2031,8 +2063,11 @@ pub unsafe fn edit_website(owner: HWND, island_w: i32, name: &str, url: &str) ->
     let w = 424;
     let h = 232;
     let title = if name.is_empty() { "添加网站" } else { "更换网站" };
+    // Topmost so the dialog is never covered by other windows, but it must NOT
+    // grab/keep the foreground: the user can switch to another app (e.g. to
+    // copy text) and the dialog stays visible on top without stealing focus.
     let hwnd = win::CreateWindowExW(
-        win::WS_EX_APPWINDOW | win::WS_EX_LAYERED, class_name.as_ptr(), win::wide(title).as_ptr(),
+        win::WS_EX_APPWINDOW | win::WS_EX_LAYERED | win::WS_EX_TOPMOST, class_name.as_ptr(), win::wide(title).as_ptr(),
         win::WS_POPUP,
         0, 0, w, h, 0, 0, hinstance, ptr::null(),
     );
@@ -2053,7 +2088,7 @@ pub unsafe fn edit_website(owner: HWND, island_w: i32, name: &str, url: &str) ->
 
     let mk = |_id: usize, text: &str| -> HWND {
         let eh = win::CreateWindowExW(
-            0, win::wide("Edit").as_ptr(), win::wide(text).as_ptr(),
+            win::WS_EX_TOPMOST, win::wide("Edit").as_ptr(), win::wide(text).as_ptr(),
             win::WS_POPUP | win::ES_AUTOHSCROLL,
             0, 0, 120, 28, hwnd, 0, hinstance, ptr::null(),
         );
@@ -2165,9 +2200,10 @@ mod preview_tests {
             let has_cut = count(&|a| matches!(a, Act::CutOnDrop(_)));
             let has_site_all = count(&|a| matches!(a, Act::SiteAllTab(_)));
             let has_features = count(&|a| matches!(a, Act::FeatureTab(_)));
-            let has_presets = count(&|a| matches!(a, Act::Preset(_)));
+            let has_trigger = count(&|a| matches!(a, Act::ExpandTrigger(_)));
             let has_themes = count(&|a| matches!(a, Act::ThemePick(_)));
-            let has_sliders = count(&|a| matches!(a, Act::SliderW | Act::SliderH | Act::SliderProx));
+            let has_sliders = count(&|a| matches!(a, Act::SliderW | Act::SliderH | Act::SliderCollapsed));
+            let has_collapsed_slider = count(&|a| matches!(a, Act::SliderCollapsed));
             let has_prox = count(&|a| matches!(a, Act::SliderProx));
             let has_reset = count(&|a| matches!(a, Act::ResetSize));
             let has_rows = count(&|a| matches!(a, Act::Rows(_) | Act::Cols(_)));
@@ -2187,15 +2223,16 @@ mod preview_tests {
                     assert_eq!(has_hover, 2, "常规页应有「鼠标悬浮切换标签」开关");
                     assert_eq!(has_fullscreen, 2, "常规页应有「全屏时隐藏」开关");
                     assert_eq!(has_autostart, 2, "常规页应有「开机自启动」开关");
-                    assert_eq!(has_presets, 4, "常规页应有 4 个延迟预设");
-                    assert_eq!(has_prox, 1, "常规页应有「靠近触发展开」滑块");
+                    assert_eq!(has_trigger, 2, "常规页应有「靠近触发 / 点击触发」两档");
+                    assert_eq!(has_prox, 1, "常规页应有「靠近触发距离」滑块");
                     assert_eq!(field_ids, vec![F_DELAY]);
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
                         && has_themes == 0 && has_rows == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_LOOK => {
                     assert_eq!(has_themes, 10, "外观页应有 10 套主题");
-                    assert_eq!(has_sliders, 2, "外观页应有宽高两根滑块");
+                    assert_eq!(has_sliders, 3, "外观页应有扩展宽高与收回细线三根滑块");
+                    assert_eq!(has_collapsed_slider, 1, "外观页应有收回后细线宽度滑块");
                     assert_eq!(has_prox, 0);
                     assert_eq!(has_reset, 1);
                     assert!(field_ids.is_empty());
@@ -2238,6 +2275,26 @@ mod preview_tests {
                 }
                 _ => unreachable!(),
             }
+        }
+    }
+
+    #[test]
+    fn click_trigger_hides_proximity_slider_and_highlights_click() {
+        let mut cfg = sample();
+        cfg.expand_on_click = true;
+        let (cw, ch) = (BASE_W as i32, BASE_H as i32);
+        let v = view(&cfg, PAGE_GENERAL, 1.0);
+        let (_c, out) = paint(cw, ch, &v);
+        let count = |f: &dyn Fn(&Act) -> bool| out.hits.iter().filter(|h| f(&h.4)).count();
+        assert_eq!(count(&|a| matches!(a, Act::SliderProx)), 0, "点击触发不需要靠近距离滑块");
+        let modes: Vec<bool> = out.hits.iter().filter_map(|h| match h.4 {
+            Act::ExpandTrigger(b) => Some(b),
+            _ => None,
+        }).collect();
+        assert_eq!(modes, vec![false, true], "两种触发方式都能点，点击触发高亮");
+        for (_x, y, _w, h, act) in &out.hits {
+            if matches!(act, Act::Save | Act::Cancel) { continue; }
+            assert!(*y + *h <= ch - 56, "点击触发布局压到页脚: {:?} bottom {} > {}", act, y + h, ch - 56);
         }
     }
 

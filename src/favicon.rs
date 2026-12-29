@@ -33,6 +33,10 @@ impl FaviconCache {
     /// spawn background downloads for any missing favicons.
     pub fn sync(&mut self, cfg: &Config) {
         self.clear();
+        // 网站直达 hidden: keep no favicon HICONs or their decoded bitmaps.
+        if !cfg.show_sites {
+            return;
+        }
         for (idx, site) in cfg.websites.iter().enumerate() {
             let icon = if !site.icon.is_empty() {
                 load_icon_file(Path::new(&site.icon))
@@ -68,6 +72,9 @@ impl FaviconCache {
     /// downloading. `idx` is only a hint (the website may have been reordered
     /// since the download started), so every pending slot is checked by host.
     pub fn on_downloaded(&mut self, cfg: &Config, idx: usize) -> bool {
+        if !cfg.show_sites {
+            return false;
+        }
         let mut changed = false;
         for (i, site) in cfg.websites.iter().enumerate() {
             if !site.icon.is_empty() || self.icons.get(i).copied().unwrap_or(0) != 0 {

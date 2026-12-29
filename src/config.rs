@@ -104,6 +104,12 @@ pub const ISLAND_H_MIN: i32 = 380;
 pub const ISLAND_H_MAX: i32 = 760;
 pub const ISLAND_H_DEFAULT: i32 = 422;
 
+/// Width of the thin capsule shown while the island is collapsed (logical px).
+/// The window adds `ui::COLLAPSED_PAD` on both sides around this visible line.
+pub const COLLAPSED_LINE_MIN: i32 = 120;
+pub const COLLAPSED_LINE_MAX: i32 = 1000;
+pub const COLLAPSED_LINE_DEFAULT: i32 = 372;
+
 /// Collapsed-island proximity trigger range (logical px, scaled by DPI).
 /// 0 = only expand while the pointer is over the collapsed bar itself.
 pub const PROX_MIN: i32 = 0;
@@ -120,8 +126,13 @@ pub struct Config {
     pub collapse_delay_ms: u32,
     /// How close (px) the cursor must get to a collapsed island to expand it; 0 = on bar only.
     pub hover_expand_px: i32,
+    /// Expand the collapsed island by clicking the capsule instead of hovering
+    /// near it (default false = proximity trigger).
+    pub expand_on_click: bool,
     pub island_width: i32,
     pub island_height: i32,
+    /// Width of the visible collapsed capsule line (logical px).
+    pub collapsed_width: i32,
     pub theme: String,
     /// Category tab names for the 网站直达 page; index 0 is the fixed "全部" tab.
     pub site_tabs: Vec<String>,
@@ -190,8 +201,10 @@ pub const DEFAULT_JSON: &str = r#"{
   "site_rows": 2,
   "collapse_delay_ms": 280,
   "hover_expand_px": 0,
+  "expand_on_click": false,
   "island_width": 780,
   "island_height": 422,
+  "collapsed_width": 372,
   "theme": "glass",
   "show_all_tab": true,
   "hover_switch_tab": false,
@@ -274,6 +287,10 @@ impl Config {
 
     pub fn height(&self) -> i32 {
         self.island_height.clamp(ISLAND_H_MIN, ISLAND_H_MAX)
+    }
+
+    pub fn collapsed_w(&self) -> i32 {
+        self.collapsed_width.clamp(COLLAPSED_LINE_MIN, COLLAPSED_LINE_MAX)
     }
 
     /// Normalized reminder popup stay time in seconds.
@@ -488,6 +505,16 @@ impl Config {
         }
         let site = self.websites.remove(from);
         self.websites.insert(to.min(self.websites.len()), site);
+        true
+    }
+
+    /// Drag reorder for sticky notes: move `from` into `to`'s slot.
+    pub fn move_note(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.notes.len() || to >= self.notes.len() {
+            return false;
+        }
+        let note = self.notes.remove(from);
+        self.notes.insert(to.min(self.notes.len()), note);
         true
     }
 
@@ -859,10 +886,13 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
     let collapse_delay_ms = root.get("collapse_delay_ms").and_then(|v| v.as_u32()).unwrap_or(280);
     let hover_expand_px = root.get("hover_expand_px").and_then(|v| v.as_i32())
         .unwrap_or(PROX_DEFAULT).clamp(PROX_MIN, PROX_MAX);
+    let expand_on_click = root.get("expand_on_click").and_then(|v| v.as_bool()).unwrap_or(false);
     let island_width = root.get("island_width").and_then(|v| v.as_i32())
         .unwrap_or(ISLAND_W_DEFAULT).clamp(ISLAND_W_MIN, ISLAND_W_MAX);
     let island_height = root.get("island_height").and_then(|v| v.as_i32())
         .unwrap_or(ISLAND_H_DEFAULT).clamp(ISLAND_H_MIN, ISLAND_H_MAX);
+    let collapsed_width = root.get("collapsed_width").and_then(|v| v.as_i32())
+        .unwrap_or(COLLAPSED_LINE_DEFAULT).clamp(COLLAPSED_LINE_MIN, COLLAPSED_LINE_MAX);
     let theme = root.get("theme").and_then(|v| v.as_str())
         .filter(|t| THEMES.contains(t)).unwrap_or("glass").to_string();
     let show_all_tab = root.get("show_all_tab").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -928,7 +958,7 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
     }
     Ok(Config {
         websites, site_tabs, site_show_all_tab, tabs, moved, site_cols, site_rows,
-        collapse_delay_ms, hover_expand_px, island_width, island_height, theme, show_all_tab,
+        collapse_delay_ms, hover_expand_px, expand_on_click, island_width, island_height, collapsed_width, theme, show_all_tab,
         hover_switch_tab, hide_on_fullscreen, autostart, todo_remind_sound, todo_sound, todo_toast_secs,
         todo_default_remind_min, todo_global_at_due, icon_cols, cut_on_drop, notes, todos,
         show_sites, show_icons, show_todos, show_notes, paste_note_any_tab,
@@ -1007,10 +1037,11 @@ pub fn to_json(cfg: &Config) -> String {
         out.push_str(&jstr(t));
     }
     out.push_str(&format!(
-        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"hide_on_fullscreen\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {},\n  \"paste_note_any_tab\": {}\n}}\n",
+        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"expand_on_click\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"collapsed_width\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"hide_on_fullscreen\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {},\n  \"paste_note_any_tab\": {}\n}}\n",
         if cfg.site_show_all_tab { "true" } else { "false" },
         cfg.cols(), cfg.rows(), cfg.collapse_delay_ms, cfg.hover_expand_px,
-        cfg.width(), cfg.height(), jstr(&cfg.theme),
+        if cfg.expand_on_click { "true" } else { "false" },
+        cfg.width(), cfg.height(), cfg.collapsed_w(), jstr(&cfg.theme),
         if cfg.show_all_tab { "true" } else { "false" },
         if cfg.hover_switch_tab { "true" } else { "false" },
         if cfg.hide_on_fullscreen { "true" } else { "false" },
@@ -1077,6 +1108,8 @@ mod tests {
         assert!(c.hide_on_fullscreen, "全屏时隐藏默认开启");
         assert!(!c.autostart, "开机自启动默认关闭");
         assert_eq!(c.hover_expand_px, PROX_DEFAULT);
+        assert!(!c.expand_on_click, "触发展开默认靠近触发（非点击触发）");
+        assert_eq!(c.collapsed_w(), COLLAPSED_LINE_DEFAULT, "收回细线默认宽度");
         // To-do reminder sound defaults: sound off (opt-in), default tone, 8s popup, no advance.
         assert!(!c.todo_remind_sound, "弹窗响铃默认关闭");
         assert_eq!(c.todo_sound, crate::remind::DEFAULT_SOUND);
@@ -1098,6 +1131,7 @@ mod tests {
         c.site_rows = 1;
         c.island_width = 900;
         c.island_height = 500;
+        c.collapsed_width = 520;
         c.theme = "mecha".into();
         c.show_all_tab = false;
         c.hover_switch_tab = true;
@@ -1109,6 +1143,7 @@ mod tests {
         c.todo_default_remind_min = 30;
         c.todo_global_at_due = true;
         c.hover_expand_px = 48;
+        c.expand_on_click = true;
         c.icon_cols = 10;
         c.cut_on_drop = false;
         c.notes.push(Note {
@@ -1138,6 +1173,7 @@ mod tests {
         assert_eq!(c2.tabs[0].items, c.tabs[0].items);
         assert_eq!((c2.cols(), c2.rows()), (3, 1));
         assert_eq!((c2.island_width, c2.island_height), (900, 500));
+        assert_eq!(c2.collapsed_width, 520, "collapsed_width should round-trip");
         assert_eq!(c2.theme, "mecha");
         assert!(!c2.show_all_tab);
         assert!(c2.hover_switch_tab);
@@ -1150,6 +1186,7 @@ mod tests {
         assert_eq!(c2.todo_default_remind_min, 30);
         assert!(c2.todo_global_at_due);
         assert_eq!(c2.hover_expand_px, 48);
+        assert!(c2.expand_on_click, "expand_on_click should round-trip");
         assert_eq!(c2.icon_cols(), 10);
         assert_eq!(c2.icons_per_page(), 30);
         assert!(!c2.cut_on_drop);
@@ -1179,6 +1216,8 @@ mod tests {
         assert_eq!(c.site_tabs, vec!["全部", "常用", "娱乐", "学习"]);
         assert!(c.site_show_all_tab);
         assert!(!c.hover_switch_tab, "旧配置未写 hover_switch_tab 时默认关闭悬浮切换");
+        assert!(!c.expand_on_click, "旧配置未写 expand_on_click 时默认靠近触发");
+        assert_eq!(c.collapsed_w(), COLLAPSED_LINE_DEFAULT, "旧配置未写 collapsed_width 时用默认细线宽");
         assert!(c.hide_on_fullscreen, "旧配置未写 hide_on_fullscreen 时默认开启全屏隐藏");
         assert!(!c.autostart, "旧配置未写 autostart 时默认关闭开机自启动");
         // Legacy configs without reminder sound fields keep sound off, get the default tone,
@@ -1231,6 +1270,11 @@ mod tests {
         assert_eq!(parse_config(big_prox).unwrap().hover_expand_px, PROX_MAX);
         let neg_prox = r#"{ "websites": [], "tabs": [], "moved": [], "hover_expand_px": -20 }"#;
         assert_eq!(parse_config(neg_prox).unwrap().hover_expand_px, PROX_MIN);
+        // Collapsed line width is clamped into [COLLAPSED_LINE_MIN, COLLAPSED_LINE_MAX].
+        let small_line = r#"{ "websites": [], "tabs": [], "moved": [], "collapsed_width": 10 }"#;
+        assert_eq!(parse_config(small_line).unwrap().collapsed_w(), COLLAPSED_LINE_MIN);
+        let huge_line = r#"{ "websites": [], "tabs": [], "moved": [], "collapsed_width": 99999 }"#;
+        assert_eq!(parse_config(huge_line).unwrap().collapsed_w(), COLLAPSED_LINE_MAX);
         let bad_theme = r#"{ "websites": [], "tabs": [], "moved": [], "site_cols": 4, "site_rows": 2, "collapse_delay_ms": 280, "island_width": 99999, "island_height": 1, "theme": "nope" }"#;
         let c = parse_config(bad_theme).unwrap();
         assert_eq!((c.width(), c.height()), (ISLAND_W_MAX, ISLAND_H_MIN));
@@ -1317,6 +1361,26 @@ mod tests {
         assert!(!c.move_site(1, 1));
         assert!(!c.move_site(0, 9));
         assert!(!c.move_site(9, 0));
+    }
+
+
+    #[test]
+    fn move_note_reorders_like_drag_and_drop() {
+        let mut c = Config::default();
+        for id in ["a", "b", "c", "d"] {
+            c.notes.push(Note { id: id.into(), kind: "text".into(), title: id.into(),
+                file: format!("notes/{id}.txt"), w: 0, h: 0, code: false });
+        }
+        // forward drag: A onto C -> B, C, A, D
+        assert!(c.move_note(0, 2));
+        assert_eq!(c.notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec!["b", "c", "a", "d"]);
+        // backward drag: D onto B -> D takes B's slot
+        assert!(c.move_note(3, 0));
+        assert_eq!(c.notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec!["d", "b", "c", "a"]);
+        // no-op / out of range
+        assert!(!c.move_note(1, 1));
+        assert!(!c.move_note(0, 9));
+        assert!(!c.move_note(9, 0));
     }
 
     #[test]

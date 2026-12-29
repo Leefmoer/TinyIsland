@@ -233,6 +233,8 @@ pub const GWL_EXSTYLE: c_int = -20;
 pub const GA_PARENT: UINT = 1;
 pub const HWND_TOPMOST: HWND = -1;
 pub const VK_CONTROL: c_int = 0x11;
+/// Left mouse button (GetAsyncKeyState).
+pub const VK_LBUTTON: c_int = 0x01;
 pub const VK_SHIFT: i32 = 0x10;
 pub const VK_BACK: i32 = 0x08;
 pub const VK_END: i32 = 0x23;

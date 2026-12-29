@@ -29,7 +29,8 @@ use img::Rgba;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use ui::{Action, IconView, RenderInput, COLLAPSED_H, COLLAPSED_W};
+use std::time::{Duration, Instant};
+use ui::{Action, IconView, RenderInput, COLLAPSED_H};
 use win::{HICON, HWND, LPARAM, UINT, WPARAM};
 
 const TIMER_FULLSCREEN: UINT = 1;
@@ -39,9 +40,19 @@ const TIMER_TODO: UINT = 3;
 /// pointer enters the configured proximity margin (`cfg.hover_expand_px`).
 const TIMER_PROXIMITY: UINT = 4;
 const PROXIMITY_INTERVAL_MS: UINT = 40;
+/// 点击触发 mode: polls the left button while collapsed. The transparent part
+/// of the layered collapsed window is click-through, so a click on the top
+/// strip never becomes a WM_LBUTTONUP; a low-rate poll catches it instead.
+const TIMER_CLICK_TRIGGER: UINT = 6;
+const CLICK_TRIGGER_POLL_MS: UINT = 40;
 /// Polls todos for due reminders (per-todo advance offset, 0 = off).
 const TIMER_REMIND: UINT = 5;
 const REMIND_POLL_MS: UINT = 1_000;
+/// Repaints while an in-island centre hint (e.g. 「已复制」) is showing.
+const TIMER_HINT: UINT = 7;
+const HINT_POLL_MS: UINT = 40;
+/// How long the centre hint pill stays visible.
+const HINT_MS: u64 = 1_200;
 /// Feature-tab indices (fixed; visibility comes from config.show_*).
 const TAB_SITES: usize = 0;
 const TAB_ICONS: usize = 1;
@@ -74,11 +85,13 @@ const REMIND_MENU_AT_DUE: usize = 1_000_000;
 /// turns into an in-island drag reorder or an OLE drag back to Explorer.
 const DRAG_THRESHOLD: i32 = 6;
 
-/// What an in-island drag is moving: a desktop-icon card or a common-website card.
+/// What an in-island drag is moving: a desktop-icon card, a common-website
+/// card or a sticky-note card.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DragKind {
     Item,
     Site,
+    Note,
 }
 
 /// What a pending left-button press may turn into once the cursor moves.
@@ -86,6 +99,7 @@ enum DragKind {
 enum PressTarget {
     Item(usize),
     Site(usize),
+    Note(usize),
 }
 
 /// In-island drag state while the left button stays inside the island.
@@ -130,6 +144,9 @@ struct App {
     /// margin while collapsed; prevents re-expanding right after a collapse
     /// when the pointer is still inside the margin.
     prox_armed: bool,
+    /// 点击触发 mode: the left button was pressed inside the collapsed top
+    /// strip; expand once it is released there.
+    click_armed: bool,
     fullscreen_hidden: bool,
     modal: usize,
     scale: f32,
@@ -154,6 +171,8 @@ struct App {
     icon_sig: String,
     /// A newer exe has been downloaded and is waiting for a restart.
     update_ready: Option<update::Ready>,
+    /// Transient centre hint: (text, expiry instant).
+    hint: Option<(String, Instant)>,
 }
 
 static mut APP_PTR: *mut App = ptr::null_mut();
@@ -172,6 +191,10 @@ fn config_path() -> PathBuf {
 
 /// Cheap signature of "which tab / which item paths are currently loaded".
 fn icon_sig_of(cfg: &Config, icon_tab: usize) -> String {
+    // 桌面图标 hidden: empty signature so switching the flag triggers a reload.
+    if !cfg.show_icons {
+        return String::new();
+    }
     let tab = cfg.visible_icon_tab(icon_tab);
     let paths = cfg.icon_paths_for_tab(icon_tab).join("\u{1}");
     format!("{}|{}", tab, paths)
@@ -185,6 +208,11 @@ unsafe fn reload_icons(app: &mut App) {
         }
     }
     app.icon_tab = app.cfg.visible_icon_tab(app.icon_tab);
+    if !app.cfg.show_icons {
+        // Feature tab hidden: keep no desktop-icon bitmaps/HICONs resident.
+        app.icon_sig = icon_sig_of(&app.cfg, app.icon_tab);
+        return;
+    }
     let paths = app.cfg.icon_paths_for_tab(app.icon_tab);
     for item in desktop::items_from_config(&paths) {
         let icon = desktop::icon_for(&item.path);
@@ -199,6 +227,20 @@ fn notes_cols(cfg: &Config, scale: f32) -> usize {
 
 fn notes_per_page(cfg: &Config, scale: f32) -> usize {
     notes_cols(cfg, scale) * 2
+}
+
+/// 便签 tab hidden: drop cached thumbnails and text preview lines so they
+/// no longer occupy memory; they are re-read lazily when the tab comes back.
+fn drop_note_cache_if_hidden(app: &mut App) {
+    if app.cfg.show_notes {
+        return;
+    }
+    if app.note_sig.is_empty() && app.thumbs.is_empty() && app.note_previews.is_empty() {
+        return;
+    }
+    app.thumbs.clear();
+    app.note_previews.clear();
+    app.note_sig.clear();
 }
 
 unsafe fn ensure_note_cache(app: &mut App) {
@@ -255,10 +297,17 @@ unsafe fn redraw(app: &mut App) {
     if app.main_tab == TAB_NOTES {
         ensure_note_cache(app);
     }
+    // Drop the centre hint once its time is up (the timer below keeps
+    // repainting while it is alive, so expiry lands within HINT_POLL_MS).
+    let now = Instant::now();
+    let hint_text = hint_visible(&app.hint, now).map(|t| t.to_string());
+    if hint_text.is_none() && app.hint.is_some() {
+        app.hint = None;
+    }
     let (w, h) = if app.expanded {
         (ui::expanded_w(&app.cfg, app.scale), ui::expanded_h(&app.cfg, app.scale))
     } else {
-        (ui::scale_px(COLLAPSED_W, app.scale), ui::scale_px(COLLAPSED_H, app.scale))
+        (ui::collapsed_w(&app.cfg, app.scale), ui::scale_px(COLLAPSED_H, app.scale))
     };
     let screen_w = win::GetSystemMetrics(0);
     let screen_h = win::GetSystemMetrics(1);
@@ -299,6 +348,9 @@ unsafe fn redraw(app: &mut App) {
                 DragKind::Item => {
                     if d.from_tab == app.icon_tab { Some(d.from_idx) } else { None }
                 }
+                DragKind::Note => {
+                    if app.main_tab == TAB_NOTES { Some(d.from_idx) } else { None }
+                }
             },
             icon: d.icon,
             name: d.name.clone(),
@@ -307,7 +359,9 @@ unsafe fn redraw(app: &mut App) {
             target: d.target,
             tab: d.tab,
             is_site: d.kind == DragKind::Site,
+            is_note: d.kind == DragKind::Note,
         }),
+        hint: hint_text.as_deref(),
     };
     app.hits = ui::draw(app.hwnd, &input);
     update_notes_hook(app);
@@ -319,10 +373,22 @@ unsafe fn redraw(app: &mut App) {
     }
     // Proximity expansion: only needed while collapsed with a positive margin.
     // The WM_TIMER handler ignores ticks while hidden (tray / fullscreen).
-    if !app.expanded && app.cfg.hover_expand_px > 0 && !app.fullscreen_hidden {
+    if !app.expanded && !app.cfg.expand_on_click && app.cfg.hover_expand_px > 0 && !app.fullscreen_hidden {
         win::SetTimer(app.hwnd, TIMER_PROXIMITY, PROXIMITY_INTERVAL_MS, None);
     } else {
         win::KillTimer(app.hwnd, TIMER_PROXIMITY);
+    }
+    // 点击触发: poll the left button while collapsed (see TIMER_CLICK_TRIGGER).
+    if !app.expanded && app.cfg.expand_on_click && !app.fullscreen_hidden {
+        win::SetTimer(app.hwnd, TIMER_CLICK_TRIGGER, CLICK_TRIGGER_POLL_MS, None);
+    } else {
+        win::KillTimer(app.hwnd, TIMER_CLICK_TRIGGER);
+    }
+    // Centre hint: repaint at a low rate until it expires, then stop the timer.
+    if app.hint.is_some() && app.expanded && !app.fullscreen_hidden {
+        win::SetTimer(app.hwnd, TIMER_HINT, HINT_POLL_MS, None);
+    } else {
+        win::KillTimer(app.hwnd, TIMER_HINT);
     }
 }
 
@@ -349,9 +415,19 @@ unsafe fn cursor_over_island(hwnd: HWND) -> bool {
 /// The window itself is 420x28 so the bar stays easy to hit, but the drawn
 /// capsule is only `pad..w-pad` wide and `line_h` tall.
 fn collapsed_capsule_client(w: i32, sc: f32) -> (i32, i32, i32, i32) {
-    let pad = ui::scale_px(24, sc);
+    let pad = ui::scale_px(ui::COLLAPSED_PAD, sc);
     let line_h = ui::scale_px(3, sc).max(2);
     (pad, 0, (w - pad).max(pad + 1), line_h)
+}
+
+/// 点击触发 mode: the click target is the whole top strip of the collapsed
+/// window across the capsule's horizontal span. The drawn capsule is only a
+/// few px tall, far too thin to hit with a click; the 28px strip above the
+/// screen edge is easy to click while still ignoring the transparent sides.
+fn point_in_collapsed_click_zone(x: i32, y: i32, w: i32, sc: f32) -> bool {
+    let (x0, _y0, x1, _y1) = collapsed_capsule_client(w, sc);
+    let h = ui::scale_px(COLLAPSED_H, sc);
+    x >= x0 && x < x1 && y >= 0 && y < h
 }
 
 /// Whether a collapsed-window client point lies inside the visible capsule
@@ -370,6 +446,16 @@ unsafe fn cursor_in_collapsed_zone(hwnd: HWND, margin_px: i32, sc: f32) -> bool 
     let mut r = win::RECT::default();
     if win::GetWindowRect(hwnd, &mut r) == 0 { return false; }
     point_in_collapsed_zone(pt.x - r.left, pt.y - r.top, r.right - r.left, sc, margin_px)
+}
+
+/// Same as `cursor_in_collapsed_click_zone` in screen coordinates: cursor is
+/// over the collapsed window's top strip across the capsule's horizontal span.
+unsafe fn cursor_in_collapsed_click_zone(hwnd: HWND, sc: f32) -> bool {
+    let mut pt = win::POINT::default();
+    if win::GetCursorPos(&mut pt) == 0 { return false; }
+    let mut r = win::RECT::default();
+    if win::GetWindowRect(hwnd, &mut r) == 0 { return false; }
+    point_in_collapsed_click_zone(pt.x - r.left, pt.y - r.top, r.right - r.left, sc)
 }
 
 /// Whether Ctrl+V over the island should paste into 便签 right now: always on
@@ -400,6 +486,17 @@ fn ctrl_v_to_island(
         return true;
     }
     preview_open && modal == 1 && !cursor_in_preview
+}
+
+/// Text of the centre hint when it has not expired yet.
+fn hint_visible(hint: &Option<(String, Instant)>, now: Instant) -> Option<&str> {
+    hint.as_ref().and_then(|(text, until)| if now < *until { Some(text.as_str()) } else { None })
+}
+
+/// Show a short-lived pill in the middle of the island (caller redraws).
+unsafe fn show_hint(app: &mut App, text: &str) {
+    app.hint = Some((text.to_string(), Instant::now() + Duration::from_millis(HINT_MS)));
+    win::SetTimer(app.hwnd, TIMER_HINT, HINT_POLL_MS, None);
 }
 
 /// Same decision as `ctrl_v_to_island`, using live cursor and preview state.
@@ -517,6 +614,7 @@ unsafe fn apply_cfg(app: &mut App, new_cfg: Config) {
     app.page = 0;
     app.hover = None;
     app.favicons.sync(&app.cfg);
+    drop_note_cache_if_hidden(app);
     save_cfg(app);
     reload_icons(app);
     redraw(app);
@@ -708,6 +806,15 @@ unsafe fn run_action(app: &mut App, action: Action) {
         }
         Action::AddSiteTab => add_site_tab(app),
         Action::Note(i) => preview_note(app, i),
+        Action::NoteCopy(i) => {
+            if let Some(note) = app.cfg.notes.get(i).cloned() {
+                let exe_dir = exe_dir_of(app);
+                let ok = notes::copy_note(app.hwnd, &exe_dir, &note);
+                config::log::append(&format!("note copy button {} -> {}", note.id, ok));
+                show_hint(app, if ok { "已复制" } else { "复制失败" });
+                redraw(app);
+            }
+        }
         Action::NoteDel(i) => {
             if i < app.cfg.notes.len() {
                 let exe_dir = exe_dir_of(app);
@@ -822,6 +929,10 @@ pub(crate) unsafe fn settings_preview(cfg: &Config) {
     if icon_sig_of(&app.cfg, app.icon_tab) != app.icon_sig {
         reload_icons(app);
     }
+    if !app.cfg.show_sites && !app.favicons.icons.is_empty() {
+        app.favicons.sync(&app.cfg);
+    }
+    drop_note_cache_if_hidden(app);
     redraw(app);
 }
 
@@ -1339,10 +1450,12 @@ unsafe fn collapse_island(app: &mut App) {
     // Stay disarmed until the cursor leaves the margin, otherwise the
     // proximity timer would re-expand at once.
     app.prox_armed = false;
+    app.click_armed = false;
     app.pinned = false;
     app.hover = None;
     app.page = 0;
     app.tracking = false;
+    app.hint = None;
     win::KillTimer(app.hwnd, TIMER_COLLAPSE);
     set_window_active(app, false);
     redraw(app);
@@ -1383,6 +1496,8 @@ unsafe fn note_context_menu(app: &mut App, idx: usize, x: i32, y: i32) {
         MENU_NOTE_COPY => {
             let ok = notes::copy_note(app.hwnd, &exe_dir, &note);
             config::log::append(&format!("note copy {} -> {}", note.id, ok));
+            show_hint(app, if ok { "已复制" } else { "复制失败" });
+            redraw(app);
         }
         MENU_NOTE_RENAME => {
             // Rename right on the note card's title footer (no dialog).
@@ -1515,6 +1630,26 @@ unsafe fn finish_reorder(app: &mut App, x: i32, y: i32) {
     let hit = app.hits.iter().rev()
         .find(|h| x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)
         .map(|h| h.action.clone());
+    if d.kind == DragKind::Note {
+        let target = match hit {
+            Some(Action::Note(k)) | Some(Action::NoteCopy(k)) | Some(Action::NoteDel(k)) => Some(k),
+            _ => d.target,
+        };
+        if let Some(k) = target {
+            if app.cfg.move_note(d.from_idx, k) {
+                // Cached thumbnails/previews are indexed by note position;
+                // rebuild them in the new order on the next redraw.
+                app.note_sig.clear();
+                app.thumbs.clear();
+                app.note_previews.clear();
+                save_cfg(app);
+            }
+        }
+        app.tracking = false;
+        track_leave(app);
+        redraw(app);
+        return;
+    }
     if d.kind == DragKind::Site {
         let cur_tab = app.cfg.visible_site_tab(app.site_tab);
         let mut changed = false;
@@ -2140,6 +2275,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 let target = match action_at(app, x, y) {
                     Some(Action::DesktopItem(i)) => Some(PressTarget::Item(i)),
                     Some(Action::Website(i)) => Some(PressTarget::Site(i)),
+                    Some(Action::Note(i)) => Some(PressTarget::Note(i)),
                     _ => None,
                 };
                 if let Some(t) = target {
@@ -2176,10 +2312,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 track_leave(app);
             }
             if !app.expanded {
+                // 点击触发 mode never expands on hover: only a click on the
+                // capsule does (see WM_LBUTTONUP).
+                if app.cfg.expand_on_click {
+                    return 0;
+                }
                 // Only the visible capsule (plus the configured proximity margin)
                 // expands the island. The transparent rest of the 420x28 window
                 // must not turn a margin of 0 into a ~25px trigger zone.
-                let w = ui::scale_px(COLLAPSED_W, app.scale);
+                let w = ui::collapsed_w(&app.cfg, app.scale);
                 if !point_in_collapsed_zone(x, y, w, app.scale, app.cfg.hover_expand_px) {
                     return 0;
                 }
@@ -2228,6 +2369,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                                         drag_out_item(app, &path);
                                     }
                                 }
+                                PressTarget::Note(idx) => {
+                                    if client_point_inside(app, x, y) {
+                                        // Note cards reorder inside the notes grid.
+                                        if let Some(note) = app.cfg.notes.get(idx) {
+                                            let name = note.title.clone();
+                                            app.reorder = Some(DragState {
+                                                kind: DragKind::Note,
+                                                from_tab: app.main_tab,
+                                                from_idx: idx,
+                                                path: String::new(),
+                                                name,
+                                                icon: 0,
+                                                x,
+                                                y,
+                                                target: None,
+                                                tab: None,
+                                            });
+                                        }
+                                        app.hover = None;
+                                        redraw(app);
+                                    } else {
+                                        // Dragged off the island: cancel silently.
+                                        app.suppress_click = true;
+                                        if win::GetCapture() == hwnd {
+                                            win::ReleaseCapture();
+                                        }
+                                    }
+                                }
                                 PressTarget::Site(idx) => {
                                     if client_point_inside(app, x, y) {
                                         // Website cards only reorder inside the sites page.
@@ -2273,6 +2442,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 if app.reorder.is_some() {
                     if (wparam as usize & win::MK_LBUTTON) != 0 {
                         let Some(mut d) = app.reorder.take() else { return 0 };
+                        if d.kind == DragKind::Note {
+                            // Note drag: reorder inside the notes grid; the
+                            // hovered card becomes the drop target slot.
+                            let prev = (d.x, d.y, d.target);
+                            d.x = x;
+                            d.y = y;
+                            if client_point_inside(app, x, y) {
+                                let hit = app.hits.iter().rev()
+                                    .find(|h| x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)
+                                    .map(|h| h.action.clone());
+                                d.target = match hit {
+                                    Some(Action::Note(k)) | Some(Action::NoteCopy(k)) | Some(Action::NoteDel(k)) => Some(k),
+                                    _ => None,
+                                };
+                            } else {
+                                d.target = None;
+                            }
+                            let changed = prev != (d.x, d.y, d.target);
+                            app.reorder = Some(d);
+                            if changed {
+                                redraw(app);
+                            }
+                            return 0;
+                        }
                         if d.kind == DragKind::Site {
                             // Website drag: reorder inside the page or hover a
                             // category chip to move the site into that tab.
@@ -2476,7 +2669,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                 Some(Action::DesktopItem(i)) => item_context_menu(app_mut(), i, pt.x, pt.y),
                 Some(Action::IconTab(i)) => tab_context_menu(app_mut(), i, pt.x, pt.y),
                 Some(Action::SiteTab(i)) => site_tab_context_menu(app_mut(), i, pt.x, pt.y),
-                Some(Action::Note(i)) => note_context_menu(app_mut(), i, pt.x, pt.y),
+                Some(Action::Note(i)) | Some(Action::NoteCopy(i)) | Some(Action::NoteDel(i)) => {
+                    note_context_menu(app_mut(), i, pt.x, pt.y)
+                }
                 Some(Action::TodoToggle(i)) | Some(Action::TodoEdit(i))
                 | Some(Action::TodoDel(i)) | Some(Action::TodoRemind(i)) => {
                     todo_context_menu(app_mut(), i, pt.x, pt.y)
@@ -2538,6 +2733,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     }
                 }
                 TIMER_REMIND => check_reminders(app),
+                TIMER_HINT => {
+                    if app.hint.is_none() {
+                        win::KillTimer(hwnd, TIMER_HINT);
+                    } else {
+                        redraw(app);
+                    }
+                }
                 TIMER_COLLAPSE => {
                     win::KillTimer(hwnd, TIMER_COLLAPSE);
                     if app.expanded && !app.pinned && app.modal == 0 {
@@ -2562,8 +2764,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                         }
                     }
                 }
-                TIMER_PROXIMITY => {
+                TIMER_CLICK_TRIGGER => {
                     if app.expanded || app.fullscreen_hidden || app.modal != 0
+                        || win::IsWindowVisible(hwnd) == 0
+                    {
+                        app.click_armed = false;
+                        return 0;
+                    }
+                    let down = win::GetAsyncKeyState(win::VK_LBUTTON) as u16 & 0x8000 != 0;
+                    if down {
+                        if !app.click_armed {
+                            app.click_armed = cursor_in_collapsed_click_zone(hwnd, app.scale);
+                        }
+                    } else if app.click_armed {
+                        app.click_armed = false;
+                        // Pressed and released inside the top strip: expand (点击触发).
+                        if cursor_in_collapsed_click_zone(hwnd, app.scale) {
+                            app.expanded = true;
+                            app.prox_armed = false;
+                            app.hover = None;
+                            win::KillTimer(hwnd, TIMER_COLLAPSE);
+                            redraw(app);
+                            app.tracking = false;
+                            track_leave(app);
+                        }
+                    }
+                }
+                TIMER_PROXIMITY => {
+                    if app.cfg.expand_on_click || app.expanded || app.fullscreen_hidden || app.modal != 0
                         || win::IsWindowVisible(hwnd) == 0
                     {
                         return 0;
@@ -2682,7 +2910,7 @@ fn main() {
             return;
         }
 
-        let w = ui::scale_px(COLLAPSED_W, scale);
+        let w = ui::collapsed_w(&cfg, scale);
         let h = ui::scale_px(COLLAPSED_H, scale);
         let hwnd = win::CreateWindowExW(
             win::WS_EX_LAYERED | win::WS_EX_TOPMOST | win::WS_EX_TOOLWINDOW
@@ -2725,6 +2953,7 @@ fn main() {
             hits: Vec::new(),
             tracking: false,
             prox_armed: false,
+            click_armed: false,
             fullscreen_hidden: false,
             modal: 0,
             scale,
@@ -2740,6 +2969,7 @@ fn main() {
             todo_show_done: false,
             icon_sig: String::new(),
             update_ready: None,
+            hint: None,
         };
         APP_PTR = &mut app as *mut App;
         app_mut().favicons.sync(&app_mut().cfg);
@@ -2861,6 +3091,32 @@ mod tests {
         assert!(point_in_collapsed_zone(100, 6, 840, 2.0, 3)); // line_h=6 + 6px margin = 12
         assert!(point_in_collapsed_zone(100, 10, 840, 2.0, 3));
         assert!(!point_in_collapsed_zone(100, 12, 840, 2.0, 3));
+    }
+
+    #[test]
+    fn center_hint_expires_after_its_window() {
+        let t0 = Instant::now();
+        let hint = Some(("已复制".to_string(), t0 + Duration::from_millis(HINT_MS)));
+        assert_eq!(hint_visible(&hint, t0), Some("已复制"));
+        assert_eq!(hint_visible(&hint, t0 + Duration::from_millis(HINT_MS - 1)), Some("已复制"));
+        assert_eq!(hint_visible(&hint, t0 + Duration::from_millis(HINT_MS)), None);
+        assert_eq!(hint_visible(&None, t0), None);
+    }
+
+    #[test]
+    fn click_trigger_zone_covers_the_top_strip_only() {
+        // 420x28 window at scale 1: strip is x 24..396, y 0..28.
+        let w = 420;
+        let sc = 1.0;
+        assert!(point_in_collapsed_click_zone(24, 0, w, sc));
+        assert!(point_in_collapsed_click_zone(210, 14, w, sc));
+        assert!(point_in_collapsed_click_zone(395, 27, w, sc));
+        assert!(!point_in_collapsed_click_zone(396, 14, w, sc));
+        assert!(!point_in_collapsed_click_zone(10, 14, w, sc));
+        assert!(!point_in_collapsed_click_zone(210, 28, w, sc));
+        // DPI scale doubles the strip height.
+        assert!(point_in_collapsed_click_zone(420, 50, 840, 2.0));
+        assert!(!point_in_collapsed_click_zone(420, 56, 840, 2.0));
     }
 
     #[test]
