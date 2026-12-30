@@ -1,11 +1,11 @@
 {
-  "version": "0.3.9",
-  "notes": "外观页新增收回后细线宽度滑块并可恢复默认尺寸；常规页移除延迟预设、新增「靠近/点击触发」切换；便签卡片新增复制按钮与「已复制」居中轻提示、支持拖动调整顺序；更换网站弹窗改为置顶不抢焦点；修复部分主题固定按钮图标对比度、隐藏功能标签后释放缓存。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.9/TinyIsland.exe",
+  "version": "0.3.10",
+  "notes": "便签卡片悬停约 0.3 秒像系统提示一样弹出完整名字（自动标题被截断时显示完整首行内容，最长 200 字）；便签文本/代码预览新增 Ctrl+Z 多步撤销（粘贴覆盖、删除、拖选替换各算一步，连续打字合并为一步，最多 200 步），右键菜单同步新增「撤销」。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.10/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.9/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.9/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.10/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.10/TinyIsland.exe"
   ],
-  "sha256": "b3c0b04ffbb20a89c3bf34a7b25a007fcf4d06985179bc2835fc2f1649d296fa",
-  "size": 872448
+  "sha256": "ef12286b514607b304982d069bc7e51b6fbf5caf90a6726efcb99e372586289e",
+  "size": 877056
 }

@@ -1,6 +1,6 @@
 [package]
 name = "tiny-island"
-version = "0.3.9"
+version = "0.3.10"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "TinyIsland - a tiny native Windows dynamic island: quick websites, desktop icon dock, todos and clipboard notes"

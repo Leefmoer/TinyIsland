@@ -53,6 +53,10 @@ const TIMER_HINT: UINT = 7;
 const HINT_POLL_MS: UINT = 40;
 /// How long the centre hint pill stays visible.
 const HINT_MS: u64 = 1_200;
+/// Shows the note-title tooltip once the cursor has rested on a note card.
+const TIMER_TIP: UINT = 8;
+/// Hover delay before the full note title pops up.
+const TIP_DELAY_MS: UINT = 320;
 /// Feature-tab indices (fixed; visibility comes from config.show_*).
 const TAB_SITES: usize = 0;
 const TAB_ICONS: usize = 1;
@@ -173,6 +177,12 @@ struct App {
     update_ready: Option<update::Ready>,
     /// Transient centre hint: (text, expiry instant).
     hint: Option<(String, Instant)>,
+    /// Tooltip window that shows the hovered note card's full title.
+    tip_hwnd: HWND,
+    /// `note_tip_key` of the tooltip currently on screen.
+    tip_shown: Option<String>,
+    /// `note_tip_key` waiting out the hover delay before being shown.
+    tip_pending: Option<String>,
 }
 
 static mut APP_PTR: *mut App = ptr::null_mut();
@@ -390,6 +400,8 @@ unsafe fn redraw(app: &mut App) {
     } else {
         win::KillTimer(app.hwnd, TIMER_HINT);
     }
+    // Full-title tooltip for the hovered note card.
+    update_note_tip(app);
 }
 
 /// Pure geometry helper: is the point inside the rect grown by `margin` px?
@@ -491,6 +503,162 @@ fn ctrl_v_to_island(
 /// Text of the centre hint when it has not expired yet.
 fn hint_visible(hint: &Option<(String, Instant)>, now: Instant) -> Option<&str> {
     hint.as_ref().and_then(|(text, until)| if now < *until { Some(text.as_str()) } else { None })
+}
+
+/// The note card under `hover` on the notes page, as (index, full title).
+/// Copy / delete buttons on a note card count as hovering that card.
+fn note_tip_key(hover: Option<usize>, hits: &[ui::Hit], notes: &[config::Note]) -> Option<(usize, String)> {
+    let idx = hover?;
+    let action = &hits.get(idx)?.action;
+    let i = match action {
+        Action::Note(i) | Action::NoteCopy(i) | Action::NoteDel(i) => *i,
+        _ => return None,
+    };
+    let title = notes.get(i)?.title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((i, title.to_string()))
+}
+
+/// Tooltip text for a note: its stored title, except that an auto-generated
+/// title (first line truncated to 16 chars + '…') is replaced by the whole
+/// first line so long names can be read in full on hover.
+fn note_tooltip_text(note: &config::Note, first_line: Option<&str>) -> String {
+    let title = note.title.trim();
+    let (prefix, body) = if note.code {
+        match title.strip_prefix("代码: ") {
+            Some(rest) => ("代码: ", rest),
+            None => ("", title),
+        }
+    } else {
+        ("", title)
+    };
+    let mut text = if body.ends_with('…') {
+        match first_line.map(|l| l.trim()).filter(|l| !l.is_empty()) {
+            Some(line) => format!("{prefix}{line}"),
+            None => title.to_string(),
+        }
+    } else {
+        title.to_string()
+    };
+    if text.chars().count() > 200 {
+        text = text.chars().take(200).collect::<String>();
+        text.push('…');
+    }
+    text
+}
+
+/// Tooltip for the card under the cursor, if any (and none while dragging or
+/// while a dialog / preview is open).
+fn note_tip_for(app: &App) -> Option<(String, String)> {
+    if !app.expanded || app.main_tab != TAB_NOTES || app.reorder.is_some() || app.modal != 0 {
+        return None;
+    }
+    let (i, _) = note_tip_key(app.hover, &app.hits, &app.cfg.notes)?;
+    let note = app.cfg.notes.get(i)?;
+    let needs_line = note.kind == "text"
+        && note.title.trim().trim_start_matches("代码: ").ends_with('…');
+    let first_line = if needs_line {
+        std::fs::read_to_string(exe_dir_of(app).join(&note.file))
+            .ok()
+            .and_then(|c| c.lines().find(|l| !l.trim().is_empty()).map(|l| l.to_string()))
+    } else {
+        None
+    };
+    let text = note_tooltip_text(note, first_line.as_deref());
+    if text.is_empty() {
+        return None;
+    }
+    Some((format!("{i}\u{1}{text}"), text))
+}
+
+unsafe fn note_tip_info(hwnd: HWND, text: *mut u16) -> win::TOOLINFOW {
+    win::TOOLINFOW {
+        cbSize: size_of::<win::TOOLINFOW>() as UINT,
+        uFlags: win::TTF_TRACK | win::TTF_ABSOLUTE,
+        hwnd,
+        uId: 0,
+        rect: win::RECT::default(),
+        hinst: 0,
+        lpszText: text,
+        lParam: 0,
+    }
+}
+
+/// Create the tooltip window owned by the island (system tooltip look, like
+/// Explorer's folder tips).
+unsafe fn create_note_tip(owner: HWND, scale: f32) -> HWND {
+    let cls = win::wide("tooltips_class32");
+    let h = win::CreateWindowExW(
+        win::WS_EX_TOPMOST, cls.as_ptr(), ptr::null(),
+        win::WS_POPUP | win::TTS_ALWAYSTIP | win::TTS_NOPREFIX,
+        0, 0, 0, 0, owner, 0, win::GetModuleHandleW(ptr::null()), ptr::null(),
+    );
+    if h == 0 {
+        return 0;
+    }
+    let mut empty = win::wide("");
+    let mut info = note_tip_info(owner, empty.as_mut_ptr());
+    win::SendMessageW(h, win::TTM_ADDTOOLW, 0, &mut info as *mut _ as isize);
+    win::SendMessageW(h, win::TTM_SETMAXTIPWIDTH, 0, ui::scale_px(360, scale) as isize);
+    h
+}
+
+/// Put `text` on screen near the cursor and mark `key` as the shown tooltip.
+unsafe fn show_note_tip(app: &mut App, key: &str, text: &str) {
+    if app.tip_hwnd == 0 {
+        return;
+    }
+    app.tip_pending = None;
+    win::KillTimer(app.hwnd, TIMER_TIP);
+    let mut wtext = win::wide(text);
+    let mut info = note_tip_info(app.hwnd, wtext.as_mut_ptr());
+    win::SendMessageW(app.tip_hwnd, win::TTM_UPDATETIPTEXTW, 0, &mut info as *mut _ as isize);
+    let mut pt = win::POINT::default();
+    win::GetCursorPos(&mut pt);
+    let sw = win::GetSystemMetrics(0);
+    let sh = win::GetSystemMetrics(1);
+    let x = (pt.x + 14).min((sw - 60).max(0));
+    let y = (pt.y + 22).min((sh - 40).max(0));
+    let pos = (((y as isize) & 0xffff) << 16) | ((x as isize) & 0xffff);
+    win::SendMessageW(app.tip_hwnd, win::TTM_TRACKPOSITION, 0, pos);
+    win::SendMessageW(app.tip_hwnd, win::TTM_TRACKACTIVATE, 1, &mut info as *mut _ as isize);
+    app.tip_shown = Some(key.to_string());
+}
+
+/// Hide the note tooltip (if visible) and cancel any pending hover timer.
+unsafe fn hide_note_tip(app: &mut App) {
+    win::KillTimer(app.hwnd, TIMER_TIP);
+    app.tip_pending = None;
+    if app.tip_shown.take().is_some() && app.tip_hwnd != 0 {
+        let mut info = note_tip_info(app.hwnd, ptr::null_mut());
+        win::SendMessageW(app.tip_hwnd, win::TTM_TRACKACTIVATE, 0, &mut info as *mut _ as isize);
+    }
+}
+
+/// Keep the note-title tooltip in sync with the hovered card (called at the
+/// end of every redraw, which covers hover changes, tab switches and drags).
+unsafe fn update_note_tip(app: &mut App) {
+    let want = note_tip_for(app);
+    let want_key = want.as_ref().map(|(k, _)| k.clone());
+    if app.tip_shown.is_some() && app.tip_shown == want_key {
+        return;
+    }
+    let Some((key, text)) = want else {
+        hide_note_tip(app);
+        return;
+    };
+    if app.tip_shown.is_some() {
+        // Straight from one note card to another: swap without the delay.
+        show_note_tip(app, &key, &text);
+        return;
+    }
+    if app.tip_pending.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    app.tip_pending = Some(key);
+    win::SetTimer(app.hwnd, TIMER_TIP, TIP_DELAY_MS, None);
 }
 
 /// Show a short-lived pill in the middle of the island (caller redraws).
@@ -2740,6 +2908,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                         redraw(app);
                     }
                 }
+                TIMER_TIP => {
+                    win::KillTimer(hwnd, TIMER_TIP);
+                    if app.tip_shown.is_none() {
+                        if let Some((key, text)) = note_tip_for(app) {
+                            if app.tip_pending.as_deref() == Some(key.as_str()) {
+                                show_note_tip(app, &key, &text);
+                            }
+                        }
+                    }
+                    app.tip_pending = None;
+                }
                 TIMER_COLLAPSE => {
                     win::KillTimer(hwnd, TIMER_COLLAPSE);
                     if app.expanded && !app.pinned && app.modal == 0 {
@@ -2970,8 +3149,12 @@ fn main() {
             icon_sig: String::new(),
             update_ready: None,
             hint: None,
+            tip_hwnd: 0,
+            tip_shown: None,
+            tip_pending: None,
         };
         APP_PTR = &mut app as *mut App;
+        app_mut().tip_hwnd = create_note_tip(hwnd, app_mut().scale);
         app_mut().favicons.sync(&app_mut().cfg);
         reload_icons(app_mut());
         redraw(app_mut());
@@ -3091,6 +3274,63 @@ mod tests {
         assert!(point_in_collapsed_zone(100, 6, 840, 2.0, 3)); // line_h=6 + 6px margin = 12
         assert!(point_in_collapsed_zone(100, 10, 840, 2.0, 3));
         assert!(!point_in_collapsed_zone(100, 12, 840, 2.0, 3));
+    }
+
+    #[test]
+    fn hovered_note_card_yields_its_full_title_for_the_tooltip() {
+        let mut cfg = Config::default();
+        for (id, title) in [("a", "快来看看你的个人 AI 智能体"), ("b", "   "), ("c", "定时宝库功能")] {
+            cfg.notes.push(config::Note { id: id.into(), kind: "text".into(), title: title.into(),
+                file: format!("notes/{id}.txt"), w: 0, h: 0, code: false });
+        }
+        let hits = vec![
+            ui::Hit { x: 0, y: 0, w: 10, h: 10, action: Action::Note(0) },
+            ui::Hit { x: 0, y: 0, w: 10, h: 10, action: Action::NoteCopy(0) },
+            ui::Hit { x: 0, y: 0, w: 10, h: 10, action: Action::Note(1) },
+            ui::Hit { x: 0, y: 0, w: 10, h: 10, action: Action::Note(2) },
+            ui::Hit { x: 0, y: 0, w: 10, h: 10, action: Action::NoteDel(2) },
+            ui::Hit { x: 0, y: 0, w: 10, h: 10, action: Action::MainTab(0) },
+        ];
+        assert_eq!(note_tip_key(None, &hits, &cfg.notes), None);
+        assert_eq!(note_tip_key(Some(0), &hits, &cfg.notes),
+            Some((0, "快来看看你的个人 AI 智能体".to_string())), "hovering the card shows the full title");
+        assert_eq!(note_tip_key(Some(1), &hits, &cfg.notes),
+            Some((0, "快来看看你的个人 AI 智能体".to_string())), "hovering the copy button counts too");
+        assert_eq!(note_tip_key(Some(2), &hits, &cfg.notes), None, "blank titles show no tooltip");
+        assert_eq!(note_tip_key(Some(4), &hits, &cfg.notes),
+            Some((2, "定时宝库功能".to_string())), "delete button counts as the card");
+        assert_eq!(note_tip_key(Some(5), &hits, &cfg.notes), None, "non-note hits show nothing");
+    }
+
+    #[test]
+    fn note_tooltip_shows_the_full_first_line_for_truncated_names() {
+        let mk = |title: &str, code: bool| config::Note {
+            id: "x".into(), kind: "text".into(), title: title.into(),
+            file: "notes/x.txt".into(), w: 0, h: 0, code,
+        };
+        // Auto-generated truncated title → whole first line instead of "…".
+        let auto = mk("elseif 进度 == \"公会…", false);
+        assert_eq!(
+            note_tooltip_text(&auto, Some("elseif 进度 == \"公会战排名\" and 今日贡献 > 0")),
+            "elseif 进度 == \"公会战排名\" and 今日贡献 > 0",
+        );
+        // Code notes keep their "代码: " prefix.
+        let code = mk("代码: local a = 1 + 2…", true);
+        assert_eq!(
+            note_tooltip_text(&code, Some("local a = 1 + 2 + 3 + 4")),
+            "代码: local a = 1 + 2 + 3 + 4",
+        );
+        // A manually renamed title is shown as-is (never replaced by the text).
+        let named = mk("我的自定义名字", false);
+        assert_eq!(note_tooltip_text(&named, Some("第一行内容")), "我的自定义名字");
+        // Missing file / empty first line falls back to the stored title.
+        assert_eq!(note_tooltip_text(&auto, None), "elseif 进度 == \"公会…");
+        assert_eq!(note_tooltip_text(&auto, Some("   ")), "elseif 进度 == \"公会…");
+        // Extremely long names are capped so the tooltip stays usable.
+        let long = mk("长".repeat(300).leak(), false);
+        let out = note_tooltip_text(&long, None);
+        assert_eq!(out.chars().count(), 201);
+        assert!(out.ends_with('…'));
     }
 
     #[test]

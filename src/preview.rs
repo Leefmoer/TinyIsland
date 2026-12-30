@@ -87,6 +87,31 @@ struct DChar {
     len: u8,
 }
 
+/// One undoable edit step: at `lo`, `inserted_len` bytes were put in place of
+/// `removed`, starting from caret/selection (`caret_before`, `anchor_before`).
+struct UndoStep {
+    lo: usize,
+    removed: String,
+    inserted_len: usize,
+    caret_before: usize,
+    anchor_before: Option<usize>,
+    /// Plain single-character typing; consecutive keystrokes merge into one step.
+    typing: bool,
+    at_ms: u64,
+}
+
+/// Undo depth kept while a note preview is open.
+const MAX_UNDO: usize = 200;
+/// Keystrokes closer together than this merge into one undo step.
+const TYPING_MERGE_MS: u64 = 800;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 struct Pv {
     hwnd: HWND,
     /// Main island window; receives WM_APP_COLLAPSE when 「收起灵动岛」 is clicked.
@@ -135,6 +160,8 @@ struct Pv {
     auto_title: String,
     dragging: bool,
     line_h: i32,
+    /// Undo history, oldest first (Ctrl+Z pops the last step).
+    undo: Vec<UndoStep>,
 }
 
 /// Caret blink interval (ms).
@@ -300,6 +327,38 @@ impl Pv {
     unsafe fn replace_bytes_and_save(&mut self, lo: usize, hi: usize, insert: &str) {
         if lo > hi || hi > self.raw.len() { return; }
         if !self.raw.is_char_boundary(lo) || !self.raw.is_char_boundary(hi) { return; }
+        // Record the step so Ctrl+Z can walk back through edits (multiple levels).
+        let now = now_ms();
+        let single_plain = insert.chars().count() == 1
+            && !insert.chars().any(|c| c == '\n' || c == '\r' || c == '\t');
+        let typing = lo == hi && single_plain;
+        let mut merged = false;
+        if typing {
+            if let Some(last) = self.undo.last_mut() {
+                if last.typing
+                    && last.lo + last.inserted_len == lo
+                    && now.saturating_sub(last.at_ms) <= TYPING_MERGE_MS
+                {
+                    last.inserted_len += insert.len();
+                    last.at_ms = now;
+                    merged = true;
+                }
+            }
+        }
+        if !merged {
+            self.undo.push(UndoStep {
+                lo,
+                removed: self.raw[lo..hi].to_string(),
+                inserted_len: insert.len(),
+                caret_before: self.sel_focus,
+                anchor_before: self.sel_anchor,
+                typing,
+                at_ms: now,
+            });
+            if self.undo.len() > MAX_UNDO {
+                self.undo.remove(0);
+            }
+        }
         self.raw.replace_range(lo..hi, insert);
         self.sel_anchor = None;
         self.sel_focus = (lo + insert.len()).min(self.raw.len());
@@ -373,6 +432,38 @@ impl Pv {
         if let Some(clip::ClipData::Text(t)) = clip::read_clipboard(self.hwnd) {
             self.insert_text(&t);
         }
+    }
+
+    /// Ctrl+Z: revert the most recent edit. Repeated presses walk further back
+    /// (one step per paste / delete / selection replace, one step per typing
+    /// burst). Returns true when a step was undone.
+    unsafe fn undo_edit(&mut self) -> bool {
+        let Some(step) = self.undo.pop() else { return false };
+        let end = step.lo + step.inserted_len;
+        if end > self.raw.len()
+            || !self.raw.is_char_boundary(step.lo)
+            || !self.raw.is_char_boundary(end)
+        {
+            self.undo.clear();
+            return false;
+        }
+        self.raw.replace_range(step.lo..end, &step.removed);
+        self.sel_focus = step.caret_before.min(self.raw.len());
+        self.sel_anchor = step.anchor_before.map(|a| a.min(self.raw.len()));
+        self.caret_on = true;
+        self.goal_x = None;
+        self.copied = false;
+        self.dragging = false;
+        self.pending_high = None;
+        self.edited = true;
+        let scroll = self.scroll;
+        self.wrap_key = (0, 0, false);
+        layout_pv(self);
+        self.scroll = scroll;
+        ensure_caret_visible(self);
+        self.save_to_disk();
+        win::InvalidateRect(self.hwnd, ptr::null(), 0);
+        true
     }
 
     /// Write the edited text back to the note file and refresh the UI texts.
@@ -991,7 +1082,12 @@ unsafe fn context_menu(p: &mut Pv) {
     if !has_sel {
         del_sel = del_sel.disabled();
     }
+    let mut undo_item = MenuItem::new(6, "撤销 Ctrl+Z").icon(0xE7A7);
+    if p.undo.is_empty() {
+        undo_item = undo_item.disabled();
+    }
     let items = vec![
+        undo_item,
         copy_sel,
         MenuItem::new(2, "复制全文").icon(0xE8C8),
         del_sel,
@@ -1016,6 +1112,9 @@ unsafe fn context_menu(p: &mut Pv) {
             if let Some((lo, hi)) = p.sel_range() {
                 p.replace_bytes_and_save(lo, hi, "");
             }
+        }
+        Some(6) => {
+            p.undo_edit();
         }
         _ => {}
     }
@@ -1346,6 +1445,11 @@ unsafe extern "system" fn pv_wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpar
                         p.paste_from_clipboard();
                         return 0;
                     }
+                    if wparam == 0x5a {
+                        // Ctrl+Z: undo the last edit (repeatable).
+                        p.undo_edit();
+                        return 0;
+                    }
                 } else {
                     let vk = wparam as i32;
                     // Plain editing keys, txt-editor style: Backspace / Delete
@@ -1449,6 +1553,7 @@ pub unsafe fn show_note(owner: HWND, note: &mut Note, exe_dir: &Path) -> bool {
         auto_title: String::new(),
         dragging: false,
         line_h: 16,
+        undo: Vec::new(),
     });
 
     let (w, h): (i32, i32);
@@ -1568,6 +1673,7 @@ mod tests {
             auto_title: "t".into(),
             dragging: false,
             line_h: 16,
+            undo: Vec::new(),
         };
         layout_pv(&mut p);
         p
@@ -1908,6 +2014,64 @@ mod tests {
             q.sel_focus = 0;
             q.step_horizontal(1, true);
             assert_eq!(q.selected_text().unwrap(), "a");
+        }
+    }
+
+    #[test]
+    fn ctrl_z_undoes_pastes_and_typing_step_by_step() {
+        let mut p = mk_pv("hello world", false, 760, 560);
+        // Paste over a selection: one undo brings the replaced text back.
+        p.sel_anchor = Some(6);
+        p.sel_focus = 11; // "world" selected
+        unsafe { p.insert_text("便签"); }
+        assert_eq!(p.raw, "hello 便签");
+        unsafe { assert!(p.undo_edit()); }
+        assert_eq!(p.raw, "hello world", "undo restores the covered text");
+        assert!(p.sel_anchor == Some(6) && p.sel_focus == 11,
+            "undo restores the selection that was replaced");
+
+        // Typing: a burst of single characters merges into one step.
+        p.sel_anchor = None;
+        p.sel_focus = p.raw.len();
+        unsafe {
+            p.insert_text("a");
+            p.insert_text("b");
+            p.insert_text("c");
+        }
+        assert_eq!(p.raw, "hello worldabc");
+        // Backspace is its own step, so the burst and the delete undo separately.
+        unsafe { p.backspace(); }
+        assert_eq!(p.raw, "hello worldab");
+        unsafe { assert!(p.undo_edit()); }
+        assert_eq!(p.raw, "hello worldabc");
+        unsafe { assert!(p.undo_edit()); }
+        assert_eq!(p.raw, "hello world");
+        assert!(p.undo.is_empty());
+        unsafe { assert!(!p.undo_edit(), "nothing left to undo"); }
+        assert_eq!(p.raw, "hello world");
+        // Every undo was saved back to disk.
+        let saved = std::fs::read_to_string(p.exe_dir.join(&p.note.file)).unwrap();
+        assert_eq!(saved, "hello world");
+    }
+
+    #[test]
+    fn undo_steps_walk_back_through_paste_and_delete() {
+        let mut p = mk_pv("abcdef", false, 760, 560);
+        unsafe {
+            p.sel_anchor = Some(1);
+            p.sel_focus = 5;
+            p.insert_text("XY");
+            assert_eq!(p.raw, "aXYf");
+            p.sel_anchor = None;
+            p.sel_focus = 2; // before 'Y'
+            p.delete_forward();
+            assert_eq!(p.raw, "aXf");
+            assert!(p.undo_edit());
+            assert_eq!(p.raw, "aXYf");
+            assert!(p.undo_edit());
+            assert_eq!(p.raw, "abcdef");
+            assert_eq!(p.sel_focus, 5);
+            assert!(!p.undo_edit());
         }
     }
 

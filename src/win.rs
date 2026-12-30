@@ -49,6 +49,21 @@ pub struct RECT {
     pub right: i32,
     pub bottom: i32,
 }
+/// TOOLINFOW: identifies one tooltip tool (hwnd + uId) and its text.
+#[repr(C)]
+pub struct TOOLINFOW {
+    pub cbSize: UINT,
+    pub uFlags: UINT,
+    pub hwnd: HWND,
+    pub uId: usize,
+    pub rect: RECT,
+    pub hinst: HINSTANCE,
+    pub lpszText: *mut u16,
+    pub lParam: LPARAM,
+    // NOTE: 64-bit TOOLINFOW has no `lpReserved` field (size 64, not 72);
+    // adding it makes cbSize wrong and TTM_ADDTOOL fail.
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct COMPOSITIONFORM {
@@ -217,6 +232,19 @@ impl Default for SHFILEINFOW {
 }
 
 pub const WS_POPUP: DWORD = 0x8000_0000;
+/// Tooltip window styles.
+pub const TTS_ALWAYSTIP: DWORD = 0x0001;
+pub const TTS_NOPREFIX: DWORD = 0x0002;
+/// TOOLINFOW flags for a manually tracked tooltip.
+pub const TTF_ABSOLUTE: UINT = 0x0080;
+pub const TTF_TRACK: UINT = 0x0020;
+/// Tooltip messages (Unicode variants; identical values on all builds).
+pub const WM_USER: UINT = 0x0400;
+pub const TTM_TRACKACTIVATE: UINT = WM_USER + 17;
+pub const TTM_TRACKPOSITION: UINT = WM_USER + 18;
+pub const TTM_SETMAXTIPWIDTH: UINT = WM_USER + 24;
+pub const TTM_ADDTOOLW: UINT = WM_USER + 50;
+pub const TTM_UPDATETIPTEXTW: UINT = WM_USER + 57;
 pub const WS_EX_LAYERED: DWORD = 0x0008_0000;
 pub const WS_EX_TOPMOST: DWORD = 0x0000_0008;
 pub const WS_EX_TOOLWINDOW: DWORD = 0x0000_0080;
