@@ -40,9 +40,9 @@ const TIMER_TODO: UINT = 3;
 /// pointer enters the configured proximity margin (`cfg.hover_expand_px`).
 const TIMER_PROXIMITY: UINT = 4;
 const PROXIMITY_INTERVAL_MS: UINT = 40;
-/// 点击触发 mode: polls the left button while collapsed. The transparent part
-/// of the layered collapsed window is click-through, so a click on the top
-/// strip never becomes a WM_LBUTTONUP; a low-rate poll catches it instead.
+/// 点击触发 mode: polls the left button while collapsed and expands only when
+/// the press and the release both land on the drawn capsule bar itself. The
+/// transparent rest of the collapsed window stays click-through and ignored.
 const TIMER_CLICK_TRIGGER: UINT = 6;
 const CLICK_TRIGGER_POLL_MS: UINT = 40;
 /// Polls todos for due reminders (per-todo advance offset, 0 = off).
@@ -148,8 +148,8 @@ struct App {
     /// margin while collapsed; prevents re-expanding right after a collapse
     /// when the pointer is still inside the margin.
     prox_armed: bool,
-    /// 点击触发 mode: the left button was pressed inside the collapsed top
-    /// strip; expand once it is released there.
+    /// 点击触发 mode: the left button was pressed on the drawn collapsed bar;
+    /// expand once it is released on the bar too.
     click_armed: bool,
     fullscreen_hidden: bool,
     modal: usize,
@@ -432,16 +432,6 @@ fn collapsed_capsule_client(w: i32, sc: f32) -> (i32, i32, i32, i32) {
     (pad, 0, (w - pad).max(pad + 1), line_h)
 }
 
-/// 点击触发 mode: the click target is the whole top strip of the collapsed
-/// window across the capsule's horizontal span. The drawn capsule is only a
-/// few px tall, far too thin to hit with a click; the 28px strip above the
-/// screen edge is easy to click while still ignoring the transparent sides.
-fn point_in_collapsed_click_zone(x: i32, y: i32, w: i32, sc: f32) -> bool {
-    let (x0, _y0, x1, _y1) = collapsed_capsule_client(w, sc);
-    let h = ui::scale_px(COLLAPSED_H, sc);
-    x >= x0 && x < x1 && y >= 0 && y < h
-}
-
 /// Whether a collapsed-window client point lies inside the visible capsule
 /// grown by `margin_px` (logical px, scaled by DPI). `0` means only the drawn
 /// capsule itself counts, never the transparent padding of the window.
@@ -458,16 +448,6 @@ unsafe fn cursor_in_collapsed_zone(hwnd: HWND, margin_px: i32, sc: f32) -> bool 
     let mut r = win::RECT::default();
     if win::GetWindowRect(hwnd, &mut r) == 0 { return false; }
     point_in_collapsed_zone(pt.x - r.left, pt.y - r.top, r.right - r.left, sc, margin_px)
-}
-
-/// Same as `cursor_in_collapsed_click_zone` in screen coordinates: cursor is
-/// over the collapsed window's top strip across the capsule's horizontal span.
-unsafe fn cursor_in_collapsed_click_zone(hwnd: HWND, sc: f32) -> bool {
-    let mut pt = win::POINT::default();
-    if win::GetCursorPos(&mut pt) == 0 { return false; }
-    let mut r = win::RECT::default();
-    if win::GetWindowRect(hwnd, &mut r) == 0 { return false; }
-    point_in_collapsed_click_zone(pt.x - r.left, pt.y - r.top, r.right - r.left, sc)
 }
 
 /// Whether Ctrl+V over the island should paste into 便签 right now: always on
@@ -2481,7 +2461,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             }
             if !app.expanded {
                 // 点击触发 mode never expands on hover: only a click on the
-                // capsule does (see WM_LBUTTONUP).
+                // drawn capsule bar does (see TIMER_CLICK_TRIGGER).
                 if app.cfg.expand_on_click {
                     return 0;
                 }
@@ -2953,12 +2933,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     let down = win::GetAsyncKeyState(win::VK_LBUTTON) as u16 & 0x8000 != 0;
                     if down {
                         if !app.click_armed {
-                            app.click_armed = cursor_in_collapsed_click_zone(hwnd, app.scale);
+                            app.click_armed = cursor_in_collapsed_zone(hwnd, 0, app.scale);
                         }
                     } else if app.click_armed {
                         app.click_armed = false;
-                        // Pressed and released inside the top strip: expand (点击触发).
-                        if cursor_in_collapsed_click_zone(hwnd, app.scale) {
+                        // Pressed and released on the drawn bar: expand (点击触发).
+                        if cursor_in_collapsed_zone(hwnd, 0, app.scale) {
                             app.expanded = true;
                             app.prox_armed = false;
                             app.hover = None;
@@ -3344,19 +3324,25 @@ mod tests {
     }
 
     #[test]
-    fn click_trigger_zone_covers_the_top_strip_only() {
-        // 420x28 window at scale 1: strip is x 24..396, y 0..28.
+    fn click_trigger_zone_is_only_the_drawn_bar() {
+        // Click-trigger mode reuses the capsule with margin 0: at 420x28 and
+        // scale 1 the click target is exactly the drawn bar, x 24..396, y 0..3.
+        // Anything below the bar is transparent window area and must not trigger.
         let w = 420;
         let sc = 1.0;
-        assert!(point_in_collapsed_click_zone(24, 0, w, sc));
-        assert!(point_in_collapsed_click_zone(210, 14, w, sc));
-        assert!(point_in_collapsed_click_zone(395, 27, w, sc));
-        assert!(!point_in_collapsed_click_zone(396, 14, w, sc));
-        assert!(!point_in_collapsed_click_zone(10, 14, w, sc));
-        assert!(!point_in_collapsed_click_zone(210, 28, w, sc));
-        // DPI scale doubles the strip height.
-        assert!(point_in_collapsed_click_zone(420, 50, 840, 2.0));
-        assert!(!point_in_collapsed_click_zone(420, 56, 840, 2.0));
+        assert!(point_in_collapsed_zone(24, 0, w, sc, 0));
+        assert!(point_in_collapsed_zone(210, 1, w, sc, 0));
+        assert!(point_in_collapsed_zone(395, 2, w, sc, 0));
+        assert!(!point_in_collapsed_zone(396, 2, w, sc, 0));
+        assert!(!point_in_collapsed_zone(10, 1, w, sc, 0));
+        // Even a few px below the 3px-tall bar is outside the click target.
+        assert!(!point_in_collapsed_zone(210, 3, w, sc, 0));
+        assert!(!point_in_collapsed_zone(210, 10, w, sc, 0));
+        assert!(!point_in_collapsed_zone(210, 27, w, sc, 0));
+        // DPI scale scales the bar height too: line_h = 6 at 2.0.
+        assert!(point_in_collapsed_zone(420, 5, 840, 2.0, 0));
+        assert!(!point_in_collapsed_zone(420, 6, 840, 2.0, 0));
+        assert!(!point_in_collapsed_zone(420, 50, 840, 2.0, 0));
     }
 
     #[test]

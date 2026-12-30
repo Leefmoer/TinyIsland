@@ -1,11 +1,11 @@
 {
-  "version": "0.3.10",
-  "notes": "便签卡片悬停约 0.3 秒像系统提示一样弹出完整名字（自动标题被截断时显示完整首行内容，最长 200 字）；便签文本/代码预览新增 Ctrl+Z 多步撤销（粘贴覆盖、删除、拖选替换各算一步，连续打字合并为一步，最多 200 步），右键菜单同步新增「撤销」。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.10/TinyIsland.exe",
+  "version": "0.3.11",
+  "notes": "修复点击触发模式：现在只有真正点到顶部细条本身（按下与松开都在细条上）才会展开，细条下方的透明区域与两侧留白不再误触发。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.11/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.10/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.10/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.11/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.11/TinyIsland.exe"
   ],
-  "sha256": "ef12286b514607b304982d069bc7e51b6fbf5caf90a6726efcb99e372586289e",
-  "size": 877056
+  "sha256": "3f06564c84d95e28a56e0b5256165c4e4e1d6a82a3c796bd518085c50f984eb4",
+  "size": 876544
 }
