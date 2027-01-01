@@ -81,6 +81,7 @@ const MENU_TODO_EDIT: usize = 20;
 const MENU_TODO_DEL: usize = 21;
 const MENU_INSTALL_UPDATE: usize = 22;
 const MENU_TODO_REMIND: usize = 23;
+const MENU_SITE_HISTORY_DEL: usize = 24;
 /// Menu id for the "到时间提醒" entry of the per-todo reminder submenu.
 /// Advance presets use their minute count as id (<= REMIND_MAX_MIN), so this
 /// value cannot collide with them.
@@ -152,6 +153,10 @@ struct App {
     /// expand once it is released on the bar too.
     click_armed: bool,
     fullscreen_hidden: bool,
+    /// Foreground HWND when the user forced the island visible from the tray
+    /// while a fullscreen window was still in front. Auto-hide stays suppressed
+    /// for that same foreground window until the user switches away.
+    fullscreen_suppress_fg: HWND,
     modal: usize,
     scale: f32,
     tray_icon: HICON,
@@ -183,6 +188,8 @@ struct App {
     tip_shown: Option<String>,
     /// `note_tip_key` waiting out the hover delay before being shown.
     tip_pending: Option<String>,
+    /// In-island themed confirmation for clearing the 「历史」 records.
+    confirm_clear_history: bool,
 }
 
 static mut APP_PTR: *mut App = ptr::null_mut();
@@ -372,6 +379,7 @@ unsafe fn redraw(app: &mut App) {
             is_note: d.kind == DragKind::Note,
         }),
         hint: hint_text.as_deref(),
+        confirm_clear_history: app.confirm_clear_history,
     };
     app.hits = ui::draw(app.hwnd, &input);
     update_notes_hook(app);
@@ -793,6 +801,23 @@ fn is_desktop_surface_class(cls: &str) -> bool {
     )
 }
 
+/// System shell / text-input overlay processes. `TextInputHost.exe` hosts the
+/// "Microsoft Text Input Application" (`Windows.UI.Core.CoreWindow`) — a
+/// full-screen transparent IME/emoji/voice layer. It can take foreground on
+/// input-method activity and must never be mistaken for a fullscreen app.
+fn is_system_overlay_exe(exe: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    matches!(
+        exe.as_str(),
+        "textinputhost.exe"
+            | "ctfmon.exe"
+            | "startmenuexperiencehost.exe"
+            | "shellexperiencehost.exe"
+            | "searchapp.exe"
+            | "sihost.exe"
+    )
+}
+
 unsafe fn is_desktop_layer(hwnd: HWND) -> bool {
     let mut h = hwnd;
     for _ in 0..8 {
@@ -823,6 +848,64 @@ fn should_hide_for_fullscreen(is_fullscreen: bool, hide_on_fullscreen: bool) -> 
     is_fullscreen && hide_on_fullscreen
 }
 
+/// While the user explicitly brought the island back from the tray, keep it
+/// visible for the same foreground window; normal detection resumes as soon
+/// as the foreground changes.
+fn fullscreen_suppress_tick(suppress_fg: HWND, foreground: HWND) -> (bool, HWND) {
+    if suppress_fg == 0 {
+        (false, 0)
+    } else if foreground == suppress_fg {
+        (true, suppress_fg)
+    } else {
+        (false, 0)
+    }
+}
+
+/// One-line diagnostic about the foreground window, written only on state
+/// transitions (fullscreen hide/restore, tray show) — never on every tick.
+unsafe fn foreground_diag() -> String {
+    let fg = win::GetForegroundWindow();
+    let mut cls = [0u16; 128];
+    win::GetClassNameW(fg, cls.as_mut_ptr(), 128);
+    let mut title = [0u16; 256];
+    win::GetWindowTextW(fg, title.as_mut_ptr(), 256);
+    let mut pid = 0u32;
+    win::GetWindowThreadProcessId(fg, &mut pid);
+    let mut exe = String::new();
+    let hproc = win::OpenProcess(win::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if hproc != 0 {
+        let mut buf = [0u16; 1024];
+        let mut sz = buf.len() as u32;
+        if win::QueryFullProcessImageNameW(hproc, 0, buf.as_mut_ptr(), &mut sz) != 0 {
+            let path = String::from_utf16_lossy(&buf[..sz as usize]);
+            exe = path.rsplit('\\').next().unwrap_or("").to_string();
+        }
+        win::CloseHandle(hproc);
+    }
+    let mut r = win::RECT::default();
+    win::GetWindowRect(fg, &mut r);
+    format!(
+        "fg=0x{:x} pid={} exe={} class={} title={} rect=({},{},{},{})",
+        fg, pid, exe,
+        String::from_utf16_lossy(&cls).trim_end_matches('\0'),
+        String::from_utf16_lossy(&title).trim_end_matches('\0'),
+        r.left, r.top, r.right, r.bottom
+    )
+}
+
+/// Bring the island back from the tray, clearing any fullscreen-hidden state
+/// so proximity / click-to-expand timers work again.
+unsafe fn show_from_tray(app: &mut App) {
+    app.expanded = false;
+    app.prox_armed = false;
+    app.pinned = false;
+    app.fullscreen_hidden = false;
+    app.fullscreen_suppress_fg = win::GetForegroundWindow();
+    redraw(app);
+    win::ShowWindow(app.hwnd, win::SW_SHOWNORMAL);
+    config::log::append(&format!("tray show: {}", foreground_diag()));
+}
+
 unsafe fn is_fullscreen_now(self_hwnd: HWND) -> bool {
     let fg = win::GetForegroundWindow();
     if fg == 0 || fg == self_hwnd {
@@ -843,7 +926,7 @@ unsafe fn is_fullscreen_now(self_hwnd: HWND) -> bool {
         if win::QueryFullProcessImageNameW(hproc, 0, buf.as_mut_ptr(), &mut sz) != 0 {
             let path = String::from_utf16_lossy(&buf[..sz as usize]);
             let exe = path.rsplit('\\').next().unwrap_or("").to_lowercase();
-            if exe == "explorer.exe" {
+            if exe == "explorer.exe" || is_system_overlay_exe(&exe) {
                 win::CloseHandle(hproc);
                 return false;
             }
@@ -920,9 +1003,13 @@ unsafe fn action_at(app: &App, x: i32, y: i32) -> Option<Action> {
 unsafe fn run_action(app: &mut App, action: Action) {
     match action {
         Action::Website(i) => {
-            if let Some(site) = app.cfg.websites.get(i) {
-                let url = site.url.clone();
-                open_target(&url);
+            let Some(url) = app.cfg.websites.get(i).map(|s| s.url.clone()) else { return };
+            open_target(&url);
+            // Remember the click for the 网站直达 「历史」 tab (newest first, max 20).
+            app.cfg.record_site_click(&url);
+            save_cfg(app);
+            if app.main_tab == TAB_SITES {
+                redraw(app);
             }
         }
         Action::DesktopItem(i) => {
@@ -953,6 +1040,36 @@ unsafe fn run_action(app: &mut App, action: Action) {
             redraw(app);
         }
         Action::AddSiteTab => add_site_tab(app),
+        Action::SiteHistoryClear => {
+            if app.cfg.visible_site_tab(app.site_tab) != config::SITE_TAB_HISTORY
+                || app.cfg.site_history.is_empty()
+            {
+                return;
+            }
+            app.confirm_clear_history = true;
+            app.hover = None;
+            redraw(app);
+        }
+        Action::HistoryClearConfirm => {
+            if !app.confirm_clear_history {
+                return;
+            }
+            app.confirm_clear_history = false;
+            if app.cfg.clear_site_history() {
+                app.page = 0;
+                save_cfg(app);
+                show_hint(app, "已清空历史");
+            }
+            app.hover = None;
+            redraw(app);
+        }
+        Action::HistoryClearCancel | Action::ConfirmBlock => {
+            if app.confirm_clear_history {
+                app.confirm_clear_history = false;
+                app.hover = None;
+                redraw(app);
+            }
+        }
         Action::Note(i) => preview_note(app, i),
         Action::NoteCopy(i) => {
             if let Some(note) = app.cfg.notes.get(i).cloned() {
@@ -1042,6 +1159,8 @@ unsafe fn run_action(app: &mut App, action: Action) {
             app.expanded = false;
             app.prox_armed = false;
             app.pinned = false;
+            app.fullscreen_hidden = false;
+            app.fullscreen_suppress_fg = 0;
             app.hover = None;
             set_window_active(app, false);
             win::KillTimer(app.hwnd, TIMER_COLLAPSE);
@@ -1193,7 +1312,7 @@ unsafe fn add_site_tab(app: &mut App) {
     let allow = move |s: &str| !names.iter().any(|n| n == s);
     let Some(name) = inline_edit_rect(app, x, py, w, ph, "", (12.0 * sc).round() as i32, allow)
     else { return };
-    if name.is_empty() || app.cfg.site_tabs.iter().any(|n| n == &name) {
+    if name.is_empty() || name == "历史" || app.cfg.site_tabs.iter().any(|n| n == &name) {
         return;
     }
     app.cfg.site_tabs.push(name);
@@ -1251,6 +1370,10 @@ unsafe fn delete_site_tab(app: &mut App, i: usize) {
 /// Right-click on a 网站直达 category chip: rename / delete that tab.
 unsafe fn site_tab_context_menu(app: &mut App, tab_idx: usize, x: i32, y: i32) {
     let tab_idx = app.cfg.visible_site_tab(tab_idx);
+    // The fixed 「历史」 tab cannot be renamed or deleted, so it has no tab menu.
+    if tab_idx == config::SITE_TAB_HISTORY {
+        return;
+    }
     let Some(name) = app.cfg.site_tabs.get(tab_idx).cloned() else { return };
     let mut rename = MenuItem::new(MENU_TAB_RENAME, &format!("重命名「{}」", name)).icon(0xE70F);
     let mut del = MenuItem::new(MENU_TAB_DEL, &format!("删除「{}」", name)).icon(0xE74D).danger();
@@ -1604,6 +1727,7 @@ unsafe fn collapse_island(app: &mut App) {
     app.page = 0;
     app.tracking = false;
     app.hint = None;
+    app.confirm_clear_history = false;
     win::KillTimer(app.hwnd, TIMER_COLLAPSE);
     set_window_active(app, false);
     redraw(app);
@@ -1804,11 +1928,14 @@ unsafe fn finish_reorder(app: &mut App, x: i32, y: i32) {
         match hit {
             Some(Action::SiteTab(t)) => {
                 let t = app.cfg.visible_site_tab(t);
-                if app.site_tab != t {
-                    app.site_tab = t;
-                    app.page = 0;
+                // Dropping on the fixed 「历史」 chip moves the card into no category.
+                if t != config::SITE_TAB_HISTORY {
+                    if app.site_tab != t {
+                        app.site_tab = t;
+                        app.page = 0;
+                    }
+                    changed = app.cfg.move_site_to_tab(d.from_idx, t, None);
                 }
-                changed = app.cfg.move_site_to_tab(d.from_idx, t, None);
             }
             Some(Action::Website(k)) => {
                 if k != d.from_idx {
@@ -1895,18 +2022,29 @@ unsafe fn finish_reorder(app: &mut App, x: i32, y: i32) {
 }
 
 unsafe fn site_context_menu(app: &mut App, idx: Option<usize>, x: i32, y: i32) {
+    let on_history = app.cfg.visible_site_tab(app.site_tab) == config::SITE_TAB_HISTORY;
     let mut items: Vec<MenuItem> = Vec::new();
-    if let Some(i) = idx {
-        if let Some(site) = app.cfg.websites.get(i) {
-            items.push(MenuItem::new(MENU_SITE_EDIT, &format!("更换「{}」", site.name)).icon(0xE70F));
+    if on_history {
+        // 「历史」 tab: no adding/editing/deleting websites here; right-clicking
+        // a card only removes its history record (the website itself stays).
+        let Some(i) = idx else { return };
+        if i >= app.cfg.websites.len() {
+            return;
         }
-        items.push(MenuItem::new(MENU_SITE_DEL, "删除此网站").icon(0xE74D).danger());
+        items.push(MenuItem::new(MENU_SITE_HISTORY_DEL, "删除此历史记录").icon(0xE74D).danger());
+    } else {
+        if let Some(i) = idx {
+            if let Some(site) = app.cfg.websites.get(i) {
+                items.push(MenuItem::new(MENU_SITE_EDIT, &format!("更换「{}」", site.name)).icon(0xE70F));
+            }
+            items.push(MenuItem::new(MENU_SITE_DEL, "删除此网站").icon(0xE74D).danger());
+        }
+        let mut add = MenuItem::new(MENU_SITE_ADD, "添加新网站").icon(0xE710);
+        if idx.is_some() {
+            add = add.sep();
+        }
+        items.push(add);
     }
-    let mut add = MenuItem::new(MENU_SITE_ADD, "添加新网站").icon(0xE710);
-    if idx.is_some() {
-        add = add.sep();
-    }
-    items.push(add);
     let Some(cmd) = menu::popup(app.hwnd, &ui::Look::of(&app.cfg), app.scale, x, y, items) else {
         return;
     };
@@ -1943,6 +2081,7 @@ unsafe fn site_context_menu(app: &mut App, idx: Option<usize>, x: i32, y: i32) {
                             let _ = std::fs::remove_file(cache);
                         }
                     }
+                    a.cfg.prune_site_history();
                     a.favicons.sync(&a.cfg);
                     save_cfg(a);
                     redraw(a);
@@ -1953,10 +2092,21 @@ unsafe fn site_context_menu(app: &mut App, idx: Option<usize>, x: i32, y: i32) {
             if let Some(i) = idx {
                 if i < app.cfg.websites.len() {
                     app.cfg.websites.remove(i);
+                    app.cfg.prune_site_history();
                     let a = app_mut();
                     a.favicons.sync(&a.cfg);
                     save_cfg(a);
                     redraw(a);
+                }
+            }
+        }
+        MENU_SITE_HISTORY_DEL => {
+            if let Some(i) = idx {
+                if let Some(url) = app.cfg.websites.get(i).map(|w| w.url.clone()) {
+                    if app.cfg.remove_site_history(&url) {
+                        save_cfg(app);
+                        redraw(app);
+                    }
                 }
             }
         }
@@ -2291,13 +2441,11 @@ unsafe fn show_tray_menu(app: &mut App) {
         MENU_SHOW => {
             if visible {
                 set_window_active(app_mut(), false);
+                app.fullscreen_hidden = false;
+                config::log::append(&format!("tray menu hide: {}", foreground_diag()));
                 win::ShowWindow(app.hwnd, win::SW_HIDE);
             } else {
-                app.expanded = false;
-                app.prox_armed = false;
-                app.pinned = false;
-                redraw(app);
-                win::ShowWindow(app.hwnd, win::SW_SHOWNORMAL);
+                show_from_tray(app);
             }
         }
         MENU_SETTINGS => {
@@ -2397,6 +2545,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         win::WM_KEYDOWN => {
+            if app.confirm_clear_history && wparam == 0x1B {
+                run_action(app, Action::HistoryClearCancel);
+                return 0;
+            }
             if ctrl_v_to_island_now(app) && wparam == win::VK_V as usize {
                 let ctrl = win::GetKeyState(win::VK_CONTROL) as u16 & 0x8000 != 0;
                 if ctrl {
@@ -2547,28 +2699,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                                 }
                                 PressTarget::Site(idx) => {
                                     if client_point_inside(app, x, y) {
-                                        // Website cards only reorder inside the sites page.
-                                        if let Some(site) = app.cfg.websites.get(idx) {
-                                            let name = site.name.clone();
-                                            let icon = app.favicons.icons.get(idx).copied()
-                                                .filter(|h| *h != 0)
-                                                .map(|h| win::CopyIcon(h))
-                                                .unwrap_or(0);
-                                            app.reorder = Some(DragState {
-                                                kind: DragKind::Site,
-                                                from_tab: app.cfg.visible_site_tab(app.site_tab),
-                                                from_idx: idx,
-                                                path: String::new(),
-                                                name,
-                                                icon,
-                                                x,
-                                                y,
-                                                target: None,
-                                                tab: None,
-                                            });
+                                        // Website cards only reorder inside the sites page; the
+                                        // 「历史」 tab order is fixed by recency so nothing drags there.
+                                        let cur_tab = app.cfg.visible_site_tab(app.site_tab);
+                                        if cur_tab != config::SITE_TAB_HISTORY {
+                                            if let Some(site) = app.cfg.websites.get(idx) {
+                                                let name = site.name.clone();
+                                                let icon = app.favicons.icons.get(idx).copied()
+                                                    .filter(|h| *h != 0)
+                                                    .map(|h| win::CopyIcon(h))
+                                                    .unwrap_or(0);
+                                                app.reorder = Some(DragState {
+                                                    kind: DragKind::Site,
+                                                    from_tab: cur_tab,
+                                                    from_idx: idx,
+                                                    path: String::new(),
+                                                    name,
+                                                    icon,
+                                                    x,
+                                                    y,
+                                                    target: None,
+                                                    tab: None,
+                                                });
+                                            }
+                                            app.hover = None;
+                                            redraw(app);
                                         }
-                                        app.hover = None;
-                                        redraw(app);
                                     } else {
                                         // Released outside / dragged off: cancel silently.
                                         app.suppress_click = true;
@@ -2627,12 +2783,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                                 match hit {
                                     Some(Action::SiteTab(t)) => {
                                         let t = app.cfg.visible_site_tab(t);
-                                        if app.site_tab != t {
-                                            app.site_tab = t;
-                                            app.page = 0;
+                                        if t == config::SITE_TAB_HISTORY {
+                                            // 「历史」 is a fixed recency view, not a category.
+                                            d.tab = None;
+                                            d.target = None;
+                                        } else {
+                                            if app.site_tab != t {
+                                                app.site_tab = t;
+                                                app.page = 0;
+                                            }
+                                            d.tab = Some(t);
+                                            d.target = None;
                                         }
-                                        d.tab = Some(t);
-                                        d.target = None;
                                     }
                                     Some(Action::Website(k)) => {
                                         d.tab = None;
@@ -2711,7 +2873,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                     .map(|(id, h)| (id, h.action.clone()));
                 // Optional hover-to-switch: header tabs (常用网站/桌面图标/便签)
                 // and the desktop-icon tab bar.
-                if app.cfg.hover_switch_tab && app.modal == 0 {
+                if app.cfg.hover_switch_tab && app.modal == 0 && !app.confirm_clear_history {
                     if let Some((_, Action::MainTab(t))) = &hit {
                         let t = app.cfg.clamp_main_tab(*t);
                         if t != app.main_tab {
@@ -2803,7 +2965,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             0
         }
         win::WM_RBUTTONUP => {
-            if inline::take_swallow_up() {
+            if inline::take_swallow_up() || app.confirm_clear_history {
                 return 0;
             }
             let x = (lparam & 0xffff) as i16 as i32;
@@ -2853,6 +3015,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
         win::WM_TIMER => {
             match wparam as UINT {
                 TIMER_FULLSCREEN => {
+                    let (skip, suppress) = fullscreen_suppress_tick(
+                        app.fullscreen_suppress_fg, win::GetForegroundWindow());
+                    app.fullscreen_suppress_fg = suppress;
+                    if skip {
+                        return 0;
+                    }
                     let fs = is_fullscreen_now(hwnd);
                     // 「全屏时隐藏」 off = never hide, and un-hide right away if it
                     // was already hidden when the user turned the switch off.
@@ -2864,11 +3032,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
                         app.pinned = false;
                         set_window_active(app, false);
                         win::KillTimer(hwnd, TIMER_COLLAPSE);
+                        config::log::append(&format!("fullscreen hide: {}", foreground_diag()));
                         win::ShowWindow(hwnd, win::SW_HIDE);
                     } else if !want_hide && app.fullscreen_hidden {
                         app.fullscreen_hidden = false;
                         app.hover = None;
                         redraw(app);
+                        config::log::append(&format!("fullscreen restore: {}", foreground_diag()));
                         win::ShowWindow(hwnd, win::SW_SHOWNORMAL);
                         update_notes_hook(app);
                     }
@@ -2980,13 +3150,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam:
             match lparam as UINT {
                 win::WM_LBUTTONUP => {
                     if win::IsWindowVisible(hwnd) != 0 {
+                        app.fullscreen_hidden = false;
+                        set_window_active(app, false);
+                        config::log::append(&format!("tray hide: {}", foreground_diag()));
                         win::ShowWindow(hwnd, win::SW_HIDE);
                     } else {
-                        app.expanded = false;
-                        app.prox_armed = false;
-                        app.pinned = false;
-                        redraw(app);
-                        win::ShowWindow(hwnd, win::SW_SHOWNORMAL);
+                        show_from_tray(app);
                     }
                 }
                 win::WM_RBUTTONUP => {
@@ -3114,6 +3283,7 @@ fn main() {
             prox_armed: false,
             click_armed: false,
             fullscreen_hidden: false,
+            fullscreen_suppress_fg: 0,
             modal: 0,
             scale,
             tray_icon,
@@ -3132,6 +3302,7 @@ fn main() {
             tip_hwnd: 0,
             tip_shown: None,
             tip_pending: None,
+            confirm_clear_history: false,
         };
         APP_PTR = &mut app as *mut App;
         app_mut().tip_hwnd = create_note_tip(hwnd, app_mut().scale);
@@ -3215,6 +3386,27 @@ mod tests {
         // A legacy config without the field also keeps hiding on fullscreen.
         let old = config::parse_config(r#"{ "websites": [], "tabs": [], "moved": [] }"#).unwrap();
         assert!(old.hide_on_fullscreen);
+    }
+
+    #[test]
+    fn system_input_overlay_is_not_a_fullscreen_app() {
+        for exe in [
+            "TextInputHost.exe", "TEXTINPUTHOST.EXE", "ctfmon.exe",
+            "StartMenuExperienceHost.exe", "ShellExperienceHost.exe",
+            "SearchApp.exe", "siHost.exe",
+        ] {
+            assert!(is_system_overlay_exe(exe), "{exe}");
+        }
+        for exe in ["chrome.exe", "explorer.exe", "msedge.exe", "TinyIsland.exe", ""] {
+            assert!(!is_system_overlay_exe(exe), "{exe}");
+        }
+    }
+
+    #[test]
+    fn tray_show_suppresses_fullscreen_hide_until_foreground_changes() {
+        assert_eq!(fullscreen_suppress_tick(0, 123), (false, 0));
+        assert_eq!(fullscreen_suppress_tick(123, 123), (true, 123));
+        assert_eq!(fullscreen_suppress_tick(123, 456), (false, 0));
     }
 
     #[test]

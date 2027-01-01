@@ -231,6 +231,13 @@ pub enum Action {
     /// 网站直达 category tabs (same bar as the desktop-icon tabs).
     SiteTab(usize),
     AddSiteTab,
+    /// Bottom-right 「清空」 button on the 网站直达 「历史」 page.
+    SiteHistoryClear,
+    /// In-island confirmation dialog for clearing the 历史 page.
+    HistoryClearCancel,
+    HistoryClearConfirm,
+    /// Full-panel hit that swallows clicks behind the in-island dialog.
+    ConfirmBlock,
     PrevPage,
     NextPage,
     Pin,
@@ -326,6 +333,8 @@ pub struct RenderInput<'a> {
     pub drag: Option<DragView>,
     /// Transient centre hint pill (e.g. 「已复制」); purely visual, adds no hits.
     pub hint: Option<&'a str>,
+    /// In-island themed confirmation for clearing the 网站直达 「历史」 records.
+    pub confirm_clear_history: bool,
 }
 
 pub fn scale_px(v: i32, scale: f32) -> i32 {
@@ -2259,11 +2268,60 @@ fn draw_expanded(c: &mut Canvas, input: &RenderInput<'_>, sc: f32) {
         _ => draw_notes(c, input, &look, content_y, sc),
     }
 
-    // Centre hint floats above the page content (drawn last, no hit region so
-    // it never steals clicks from the cards underneath it).
-    if let Some(hint) = input.hint {
+    // In-island themed confirmation floats above the page content, replaces
+    // the hit list so nothing behind it can be clicked accidentally.
+    if input.confirm_clear_history {
+        draw_history_clear_confirm(c, &look, sc);
+    } else if let Some(hint) = input.hint {
+        // Centre hint floats above the page content (drawn last, no hit region
+        // so it never steals clicks from the cards underneath it).
         draw_center_hint(c, &look, hint, sc);
     }
+}
+
+/// Themed in-island confirm card for clearing the 「历史」 records, using the
+/// same panel background as the island's right-click menus (no OS MessageBox).
+fn draw_history_clear_confirm(c: &mut Canvas, look: &Look, sc: f32) {
+    c.hits.clear();
+    c.hit(0, 0, c.w, c.h, Action::ConfirmBlock);
+
+    // Dim the page behind the dialog, then draw a centred card in the content area.
+    c.rr(0, 0, c.w, c.h, 0, (0, 0, 0), 0.55);
+    let pw = scale_px(340, sc).min(c.w.saturating_sub(scale_px(28, sc))).max(scale_px(200, sc));
+    let ph = scale_px(160, sc).min(c.h.saturating_sub(scale_px(70, sc))).max(scale_px(132, sc));
+    let x = (c.w - pw) / 2;
+    let hh = scale_px(52, sc);
+    let y = (hh + (c.h - hh - ph) / 2 + scale_px(8, sc)).max(0);
+    crate::menu::draw_panel_bg(c, look, x, y, pw, ph, sc);
+
+    let pad = scale_px(20, sc);
+    let icon = scale_px(16, sc).max(10);
+    let title_y = y + scale_px(30, sc);
+    c.glyph(x + pad + icon / 2, title_y, 0xE7BA, icon, (248, 160, 120));
+    c.text_cy(x + pad + icon + scale_px(8, sc), title_y, "清空历史记录",
+        scale_px(15, sc), win::FW_SEMIBOLD, look.text, 0);
+    c.text_cy(x + pw / 2, y + scale_px(68, sc), "确定清空全部历史记录？",
+        scale_px(12, sc), win::FW_NORMAL, look.text, 1);
+    c.text_cy(x + pw / 2, y + scale_px(90, sc), "网站本身不会被删除。",
+        scale_px(12, sc), win::FW_NORMAL, look.sub, 1);
+
+    let bh = scale_px(30, sc);
+    let bw = scale_px(80, sc);
+    let by = y + ph - bh - scale_px(16, sc);
+    let ok_x = x + pw - pad - bw;
+    let cancel_x = ok_x - scale_px(10, sc) - bw;
+
+    let cancel_hover = is_hovered(c, |a| *a == Action::HistoryClearCancel);
+    draw_chip(c, look, cancel_x, by, bw, bh, false, cancel_hover,
+        "取消", scale_px(12, sc), sc);
+    c.hit(cancel_x, by, bw, bh, Action::HistoryClearCancel);
+
+    let ok_hover = is_hovered(c, |a| *a == Action::HistoryClearConfirm);
+    c.rr(ok_x, by, bw, bh, scale_px(look.btn_r, sc), look.close_hover,
+        if ok_hover { 1.0 } else { 0.88 });
+    c.text_cy(ok_x + bw / 2, by + bh / 2, "清空", scale_px(12, sc),
+        win::FW_SEMIBOLD, (255, 255, 255), 1);
+    c.hit(ok_x, by, bw, bh, Action::HistoryClearConfirm);
 }
 
 /// Short-lived themed pill centred in the island, e.g. 「已复制」 after copying a note.
@@ -2300,17 +2358,29 @@ fn draw_sites(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
     let fs = scale_px(12, sc);
     let drag = input.drag.as_ref().filter(|d| d.is_site);
 
-    // Category tabs (same bar as the desktop-icon page): 全部/常用/娱乐/学习…
+    // Category tabs (same bar as the desktop-icon page):
+    // 全部 / 历史 / 常用 / 娱乐 / 学习…  The fixed 「历史」 chip sits right next
+    // to 「全部」 and is shown/hidden by config.site_show_history_tab.
     let show_all = input.config.site_show_all_tab;
     let sel_tab = input.config.visible_site_tab(input.site_tab);
     let mut tx = pad;
     let ty = y0 + scale_px(8, sc);
     let th = scale_px(28, sc);
     let chip_gap = scale_px(8, sc);
-    for (i, name) in input.config.site_tabs.iter().enumerate() {
-        if i == 0 && !show_all && input.config.site_tabs.len() > 1 {
-            continue;
+    let tabs = &input.config.site_tabs;
+    let mut chips: Vec<(usize, &str)> = Vec::new();
+    if show_all || tabs.len() <= 1 {
+        if let Some(first) = tabs.first() {
+            chips.push((0, first.as_str()));
         }
+    }
+    if input.config.site_show_history_tab {
+        chips.push((config::SITE_TAB_HISTORY, "历史"));
+    }
+    for (i, name) in tabs.iter().enumerate().skip(1) {
+        chips.push((i, name.as_str()));
+    }
+    for (i, name) in chips {
         let tw = (c.text_width(name, fs, win::FW_NORMAL) + scale_px(24, sc))
             .max(scale_px(60, sc));
         if tx + tw > c.w - pad - scale_px(40, sc) {
@@ -2422,6 +2492,8 @@ fn draw_sites(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
             "还没有网站，右键或点右上角齿轮添加"
         } else if drag.is_some() {
             "拖到标签上即可归类，或松手把网站移入这个标签"
+        } else if sel_tab == config::SITE_TAB_HISTORY {
+            "还没有历史记录 · 点击过的网站会按最近使用排在这里"
         } else {
             "这个标签还没有网站 · 右键空白处添加，或把网站卡拖到标签上"
         };
@@ -2429,7 +2501,19 @@ fn draw_sites(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
     }
 
     let pager_y = grid_top + rows * (card_h + gap) - gap + scale_px(10, sc);
-    draw_pager(c, look, input.hover, pager_y, page, pages, total, "个网站", sc, false);
+    let clear_w = scale_px(56, sc);
+    let show_history_clear = sel_tab == config::SITE_TAB_HISTORY && total > 0;
+    draw_pager(c, look, input.hover, pager_y, page, pages, total,
+        if sel_tab == config::SITE_TAB_HISTORY { "条记录" } else { "个网站" }, sc, false,
+        if show_history_clear { clear_w + scale_px(8, sc) } else { 0 });
+    if show_history_clear {
+        let cx = c.w - pad - clear_w;
+        let bh = scale_px(24, sc);
+        let hovered = is_hovered(c, |a| *a == Action::SiteHistoryClear);
+        draw_chip(c, look, cx, pager_y, clear_w, bh, false, hovered,
+            "清空", scale_px(12, sc), sc);
+        c.hit(cx, pager_y, clear_w, bh, Action::SiteHistoryClear);
+    }
 
     // Floating ghost card that follows the cursor while dragging a website.
     if let Some(d) = drag {
@@ -2567,7 +2651,7 @@ fn draw_icons(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
     c.text_cy(pad, footer_y + scale_px(12, sc), &info, scale_px(10, sc),
         win::FW_NORMAL, look.sub, 0);
     draw_pager(c, look, input.hover, footer_y - scale_px(2, sc), page, pages, total,
-        "个图标", sc, true);
+        "个图标", sc, true, 0);
 
     // Floating ghost card that follows the cursor while dragging.
     if let Some(d) = drag {
@@ -2789,7 +2873,7 @@ fn draw_todos(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
     }
 
     let pager_y = list_bottom + scale_px(6, sc);
-    draw_pager(c, look, input.hover, pager_y, page, pages, pending.len(), "项待办", sc, false);
+    draw_pager(c, look, input.hover, pager_y, page, pages, pending.len(), "项待办", sc, false, 0);
 }
 
 fn total_todos(cfg: &Config) -> usize {
@@ -2979,7 +3063,7 @@ fn draw_notes(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
             c.hit(dcx - hr, dcy - hr, hr * 2, hr * 2, Action::NoteDel(idx));
         }
         draw_pager(c, look, input.hover, grid_bottom + scale_px(8, sc), page, pages, total,
-            "条便签", sc, false);
+            "条便签", sc, false, 0);
 
         // Floating ghost card that follows the cursor while dragging a note.
         if let Some(d) = drag {
@@ -2998,7 +3082,8 @@ fn draw_notes(c: &mut Canvas, input: &RenderInput<'_>, look: &Look, y0: i32, sc:
 }
 
 fn draw_pager(c: &mut Canvas, look: &Look, hover: Option<usize>, y: i32,
-    page: usize, pages: usize, total: usize, unit: &str, sc: f32, compact: bool) {
+    page: usize, pages: usize, total: usize, unit: &str, sc: f32, compact: bool,
+    right_reserve: i32) {
     let pad = scale_px(18, sc);
     let bw = scale_px(30, sc);
     let bh = scale_px(24, sc);
@@ -3009,7 +3094,7 @@ fn draw_pager(c: &mut Canvas, look: &Look, hover: Option<usize>, y: i32,
     if pages <= 1 {
         return;
     }
-    let bx = c.w - pad - bw;
+    let bx = c.w - pad - right_reserve - bw;
     draw_small_btn(c, look, bx, y, bw, bh, "›", Action::NextPage, hover, sc);
     draw_small_btn(c, look, bx - bw - scale_px(6, sc), y, bw, bh, "‹", Action::PrevPage, hover, sc);
     let page_txt = format!("{}/{}", page + 1, pages);
@@ -3036,7 +3121,7 @@ mod preview_tests {
             site_tab: 0, page: 0, hover: None, hover_action: None, websites: &cfg.websites, favicons: &favicons,
             config: cfg, icons: &[], note_thumbs: thumbs, note_previews: previews,
             todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0,
-            drag: None, hint: None,
+            drag: None, hint: None, confirm_clear_history: false,
         };
         let mut c = Canvas::new(expanded_w(cfg, 1.0), expanded_h(cfg, 1.0));
         draw_expanded(&mut c, &input, 1.0);
@@ -3075,7 +3160,7 @@ mod preview_tests {
             site_tab: 0, page: 0, hover: None, hover_action,
             websites: &cfg.websites, favicons: &favicons,
             config: &cfg, icons: &[], note_thumbs: &[], note_previews: &[],
-            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None,
+            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None, confirm_clear_history: false,
         };
         let (w, h) = (expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
         let mut base_c = Canvas::new(w, h);
@@ -3127,6 +3212,7 @@ mod preview_tests {
             hover: None, hover_action: None, websites: &cfg.websites, favicons: &favicons,
             config: &cfg, icons: &[], note_thumbs: &th, note_previews: &pv,
             todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint,
+            confirm_clear_history: false,
         };
         let (w, h) = (expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
         let mut plain = Canvas::new(w, h);
@@ -3176,7 +3262,7 @@ mod preview_tests {
             expanded: true, pinned: false, main_tab: 3, icon_tab: 0, site_tab: 0, page: 0,
             hover: None, hover_action: None, websites: &cfg.websites, favicons: &favicons,
             config: &cfg, icons: &[], note_thumbs: &th, note_previews: &pv,
-            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None,
+            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None, confirm_clear_history: false,
         };
         let mut c = Canvas::new(expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
         draw_expanded(&mut c, &input, 1.0);
@@ -3234,6 +3320,141 @@ mod preview_tests {
     }
 
     #[test]
+    fn sites_history_tab_sits_next_to_all_and_lists_recent_clicks() {
+        let mut cfg = base("glass");
+        let favicons: Vec<HICON> = vec![0; cfg.websites.len()];
+        let render = |cfg: &Config, tab: usize| -> Canvas {
+            let input = RenderInput {
+                expanded: true, pinned: false, main_tab: 0, icon_tab: 0,
+                site_tab: tab, page: 0, hover: None, hover_action: None,
+                websites: &cfg.websites, favicons: &favicons,
+                config: cfg, icons: &[], note_thumbs: &[], note_previews: &[],
+                todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0,
+                drag: None, hint: None, confirm_clear_history: false,
+            };
+            let mut c = Canvas::new(expanded_w(cfg, 1.0), expanded_h(cfg, 1.0));
+            draw_expanded(&mut c, &input, 1.0);
+            c
+        };
+        let tab_x = |c: &Canvas, act: Action| c.hits.iter().find(|h| h.action == act).map(|h| h.x);
+        // Default 网站直达 tab bar: 全部 / 历史 / 常用 / 娱乐 / 学习.
+        let c = render(&cfg, 0);
+        let x_all = tab_x(&c, Action::SiteTab(0)).expect("全部 chip");
+        let x_hist = tab_x(&c, Action::SiteTab(config::SITE_TAB_HISTORY)).expect("历史 chip");
+        let x_common = tab_x(&c, Action::SiteTab(1)).expect("常用 chip");
+        assert!(x_all < x_hist && x_hist < x_common,
+            "历史 chip should sit between 全部 and 常用: {} {} {}", x_all, x_hist, x_common);
+
+        // Hiding 历史 removes the chip and shifts the category chips left.
+        cfg.site_show_history_tab = false;
+        let c = render(&cfg, 0);
+        assert!(tab_x(&c, Action::SiteTab(config::SITE_TAB_HISTORY)).is_none());
+        assert!(tab_x(&c, Action::SiteTab(1)).unwrap() < x_common);
+
+        // Hiding 全部 keeps 历史 as the first chip.
+        cfg.site_show_all_tab = false;
+        cfg.site_show_history_tab = true;
+        let c = render(&cfg, config::SITE_TAB_HISTORY);
+        assert!(tab_x(&c, Action::SiteTab(0)).is_none());
+        assert!(tab_x(&c, Action::SiteTab(config::SITE_TAB_HISTORY)).is_some());
+
+        // Empty history shows no website cards and no 「清空」 button.
+        assert!(!c.hits.iter().any(|h| matches!(h.action, Action::Website(_))));
+        assert!(!c.hits.iter().any(|h| h.action == Action::SiteHistoryClear));
+
+        // With history, most recently clicked websites come first: Bilibili (1)
+        // was clicked after GitHub (0), so it is the left-most card.
+        cfg.site_history = vec!["https://www.bilibili.com".into(), "https://github.com".into()];
+        let c = render(&cfg, config::SITE_TAB_HISTORY);
+        let clear = c.hits.iter().find(|h| h.action == Action::SiteHistoryClear)
+            .expect("清空 button on the history page");
+        assert!(clear.x > c.w / 2 && clear.x + clear.w <= c.w,
+            "清空 should sit at the bottom-right: {:?}, canvas {}x{}", clear, c.w, c.h);
+        assert!(clear.y > c.h - scale_px(80, 1.0), "清空 should share the footer row");
+        let site_x = |idx: usize| c.hits.iter()
+            .find(|h| h.action == Action::Website(idx)).map(|h| h.x);
+        let bx = site_x(1).expect("bilibili card in history");
+        let gx = site_x(0).expect("github card in history");
+        assert!(bx < gx, "most recently clicked website should come first: {} vs {}", bx, gx);
+        // The 全部 tab still lists websites in their stored order.
+        cfg.site_show_all_tab = true;
+        let c = render(&cfg, 0);
+        let site_x = |idx: usize| c.hits.iter()
+            .find(|h| h.action == Action::Website(idx)).map(|h| h.x);
+        assert!(site_x(0).unwrap() < site_x(1).unwrap());
+        assert!(!c.hits.iter().any(|h| h.action == Action::SiteHistoryClear),
+            "清空 belongs to the 历史 page only");
+    }
+
+    #[test]
+    fn history_clear_confirm_dialog_is_in_island_and_blocks_page_hits() {
+        let mut cfg = base("glass");
+        cfg.websites.push(crate::config::Website {
+            name: "E7BOT".into(), url: "https://wiki.e7bot.top/".into(),
+            icon: String::new(), tab: "全部".into(),
+        });
+        cfg.record_site_click("https://wiki.e7bot.top/");
+        let favicons: Vec<HICON> = vec![0; cfg.websites.len()];
+        let input = RenderInput {
+            expanded: true, pinned: false, main_tab: 0, icon_tab: 0,
+            site_tab: config::SITE_TAB_HISTORY, page: 0, hover: None,
+            hover_action: Some(Action::HistoryClearConfirm),
+            websites: &cfg.websites, favicons: &favicons,
+            config: &cfg, icons: &[], note_thumbs: &[], note_previews: &[],
+            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0,
+            drag: None, hint: None, confirm_clear_history: true,
+        };
+        let mut c = Canvas::new(expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
+        draw_expanded(&mut c, &input, 1.0);
+        // Nothing from the page underneath (cards, tabs, 清空 button) stays clickable.
+        for h in &c.hits {
+            assert!(matches!(h.action,
+                Action::ConfirmBlock | Action::HistoryClearCancel | Action::HistoryClearConfirm),
+                "unexpected underlying hit while confirm is open: {:?}", h.action);
+        }
+        let cancel = c.hits.iter().find(|h| h.action == Action::HistoryClearCancel).unwrap();
+        let ok = c.hits.iter().find(|h| h.action == Action::HistoryClearConfirm).unwrap();
+        assert!(cancel.x > c.w / 4 && ok.x + ok.w < c.w * 3 / 4,
+            "confirm buttons should be centred inside the island: {:?} {:?}", cancel, ok);
+        assert!(cancel.y > c.h / 3 && ok.y + ok.h < c.h - scale_px(40, 1.0),
+            "confirm card should sit inside the content area: {:?}, canvas h {}", ok, c.h);
+        assert!(cancel.x + cancel.w < ok.x, "取消 left of 清空");
+    }
+
+    #[test]
+    fn history_clear_button_does_not_overlap_pager() {
+        let mut cfg = base("glass");
+        cfg.websites.clear();
+        for i in 0..12 {
+            let url = format!("https://s{}.test", i);
+            cfg.websites.push(crate::config::Website {
+                name: format!("S{}", i), url: url.clone(), icon: String::new(), tab: "全部".into(),
+            });
+            cfg.record_site_click(&url);
+        }
+        let favicons: Vec<HICON> = vec![0; cfg.websites.len()];
+        let input = RenderInput {
+            expanded: true, pinned: false, main_tab: 0, icon_tab: 0,
+            site_tab: config::SITE_TAB_HISTORY, page: 0, hover: None, hover_action: None,
+            websites: &cfg.websites, favicons: &favicons,
+            config: &cfg, icons: &[], note_thumbs: &[], note_previews: &[],
+            todo_show_done: true, now_ms: 1_797_000_000_000, scale: 1.0,
+            drag: None, hint: None, confirm_clear_history: false,
+        };
+        let mut c = Canvas::new(expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
+        draw_expanded(&mut c, &input, 1.0);
+        let clear = c.hits.iter().find(|h| h.action == Action::SiteHistoryClear)
+            .expect("清空 button");
+        assert!(c.hits.iter().any(|h| h.action == Action::NextPage), "pager present");
+        for h in &c.hits {
+            if h.action == Action::SiteHistoryClear { continue; }
+            let overlaps = clear.x < h.x + h.w && h.x < clear.x + clear.w
+                && clear.y < h.y + h.h && h.y < clear.y + clear.h;
+            assert!(!overlaps, "清空 overlaps {:?}", h.action);
+        }
+    }
+
+    #[test]
     fn narrow_and_short_windows_do_not_panic() {
         // Regression for screens narrower / shorter than the configured island size
         // (redraw clamps the window via fit_to_screen; pages reflow to c.w / c.h).
@@ -3248,7 +3469,7 @@ mod preview_tests {
                         site_tab: 0, page: 0, hover: None, hover_action: None, websites: &cfg.websites,
                         favicons: &favicons, config: &cfg, icons: &[], note_thumbs: &th,
                         note_previews: &pv, todo_show_done: true,
-                        now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None,
+                        now_ms: 1_797_000_000_000, scale: 1.0, drag: None, hint: None, confirm_clear_history: false,
                     };
                     let mut c = Canvas::new(w, h);
                     draw_expanded(&mut c, &input, 1.0);
@@ -3323,7 +3544,7 @@ mod preview_tests {
             site_tab: 0, page: 0, hover: None, hover_action: None,
             websites: &cfg.websites, favicons: &favicons,
             config: &cfg, icons: &[], note_thumbs: &[], note_previews: &[],
-            todo_show_done: true, now_ms: now, scale: 1.0, drag: None, hint: None,
+            todo_show_done: true, now_ms: now, scale: 1.0, drag: None, hint: None, confirm_clear_history: false,
         };
         let mut c = Canvas::new(expanded_w(&cfg, 1.0), expanded_h(&cfg, 1.0));
         draw_expanded(&mut c, &input, 1.0);

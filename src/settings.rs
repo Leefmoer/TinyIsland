@@ -41,6 +41,9 @@ enum Act {
     SiteNew,
     SiteSave,
     SiteDel,
+    /// Pick a local image file as the selected website's custom icon.
+    SiteIconPick,
+    SiteIconClear,
     /// Expansion trigger: true = click the collapsed capsule, false = hover near it.
     ExpandTrigger(bool),
     SliderW,
@@ -52,6 +55,7 @@ enum Act {
     ThemePick(usize),
     AllTab(bool),
     SiteAllTab(bool),
+    SiteHistoryTab(bool),
     IconCols(usize),
     CutOnDrop(bool),
     /// Feature tab visibility (0 网站直达, 1 桌面图标, 2 待办, 3 便签): click toggles.
@@ -249,7 +253,7 @@ pub const PAGE_COUNT: usize = 6;
 /// Layout base (logical px at k = 1). The whole window is scaled by
 /// `k = min(cw / BASE_W, ch / BASE_H)` so every page fits without scrolling.
 const BASE_W: f32 = 840.0;
-const BASE_H: f32 = 680.0;
+const BASE_H: f32 = 760.0;
 
 const NAV: [(&str, u32); PAGE_COUNT] = [
     ("常规", 0xE713),
@@ -638,8 +642,19 @@ fn paint_sites(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: 
         ("显示", Act::SiteAllTab(true), v.work.site_show_all_tab),
         ("隐藏", Act::SiteAllTab(false), !v.work.site_show_all_tab));
 
+    // ---- 显示「历史」标签页 ----
+    let h_y = a_y + a_h + p(10);
+    let h_h = p(64);
+    draw_card(c, cx0, h_y, w, h_h, p(14));
+    card_icon(c, cx0 + p(34), h_y + h_h / 2, p(17), 0xE81C);
+    c.text(tx, h_y + p(12), "显示「历史」标签页", fs(14), win::FW_SEMIBOLD, C_TEXT, 0);
+    c.text(tx, h_y + p(33), "在网站直达的标签栏里显示最近点击过的网站", fs(11), win::FW_NORMAL, C_MUTED, 0);
+    seg_pair(c, v, out, ir, h_y + h_h / 2, k,
+        ("显示", Act::SiteHistoryTab(true), v.work.site_show_history_tab),
+        ("隐藏", Act::SiteHistoryTab(false), !v.work.site_show_history_tab));
+
     // ---- 网格布局 ----
-    let b_y = a_y + a_h + p(10);
+    let b_y = h_y + h_h + p(10);
     let b_h = p(64);
     draw_card(c, cx0, b_y, w, b_h, p(14));
     card_icon(c, cx0 + p(34), b_y + b_h / 2, p(17), 0xE71D);
@@ -742,9 +757,22 @@ fn paint_sites(c: &mut Canvas, v: &View, out: &mut Out, cx0: i32, cx1: i32, y0: 
     let iy_label = fy + fh + p(10);
     let iy = iy_label + p(16);
     c.text(fx0, iy_label, "自定义图标", fs(11), win::FW_NORMAL, C_SUB, 0);
-    c.text(fx0 + p(72), iy_label, "留空则自动获取网站 favicon", fs(11), win::FW_NORMAL, C_MUTED, 0);
-    draw_field(c, fx0, iy, fr - fx0, fh, p(9), v.editing == Some(F_SITE_ICON));
-    out.fields.push((F_SITE_ICON, (fx0, iy, fr - fx0, fh)));
+    c.text(fx0 + p(72), iy_label, "留空自动获取网站 favicon，也可以从本地选择一张图片",
+        fs(11), win::FW_NORMAL, C_MUTED, 0);
+    let pick_w = p(96);
+    let clear_w = p(56);
+    let bgap = p(8);
+    let icon_w = (fr - fx0 - pick_w - clear_w - bgap * 2).max(p(120));
+    draw_field(c, fx0, iy, icon_w, fh, p(9), v.editing == Some(F_SITE_ICON));
+    out.fields.push((F_SITE_ICON, (fx0, iy, icon_w, fh)));
+    let pick_x = fx0 + icon_w + bgap;
+    draw_btn(c, pick_x, iy, pick_w, fh, p(9), "选择图片", fs(12), Kind::Secondary,
+        v.hot.as_ref() == Some(&Act::SiteIconPick), false, v.press.as_ref() == Some(&Act::SiteIconPick));
+    out.hit(pick_x, iy, pick_w, fh, Act::SiteIconPick);
+    let clear_x = pick_x + pick_w + bgap;
+    draw_btn(c, clear_x, iy, clear_w, fh, p(9), "清除", fs(12), Kind::Secondary,
+        v.hot.as_ref() == Some(&Act::SiteIconClear), false, v.press.as_ref() == Some(&Act::SiteIconClear));
+    out.hit(clear_x, iy, clear_w, fh, Act::SiteIconClear);
 
     // action buttons
     let by = iy + fh + p(12);
@@ -994,6 +1022,33 @@ fn paint_slider(c: &mut Canvas, v: &View, out: &mut Out, x: i32, y: i32, w: i32,
     (tx0, tx1)
 }
 
+/// Native open-file dialog for picking a local icon image. Returns the chosen
+/// path, or None when the user cancels.
+unsafe fn pick_icon_file(owner: HWND) -> Option<String> {
+    let filter: Vec<u16> = "图片 (*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.gif\0所有文件 (*.*)\0*.*\0\0"
+        .encode_utf16().collect();
+    let title: Vec<u16> = "选择网站图标图片".encode_utf16().chain(std::iter::once(0)).collect();
+    let defext: Vec<u16> = "png".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut file = vec![0u16; 1024];
+    let mut ofn: win::OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = size_of::<win::OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file.as_mut_ptr();
+    ofn.nMaxFile = file.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.lpstrDefExt = defext.as_ptr();
+    ofn.Flags = win::OFN_EXPLORER | win::OFN_FILEMUSTEXIST | win::OFN_PATHMUSTEXIST
+        | win::OFN_NOCHANGEDIR | win::OFN_HIDEREADONLY;
+    if win::GetOpenFileNameW(&mut ofn) == 0 {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0).unwrap_or(0);
+    if len == 0 { return None; }
+    Some(String::from_utf16_lossy(&file[..len]))
+}
+
 // ---------- state actions ----------
 unsafe fn load_site_fields(st: &mut State) {
     let hwnd = st.hwnd;
@@ -1086,6 +1141,21 @@ unsafe fn exec(st: &mut State, act: Act) {
             invalidate(st);
         }
         Act::SiteSave => save_site(st),
+        Act::SiteIconPick => {
+            if let Some(path) = pick_icon_file(hwnd) {
+                if crate::favicon::is_loadable_icon(std::path::Path::new(&path)) {
+                    set_text(hwnd, F_SITE_ICON, &path);
+                    set_status(st, "已选择本地图片（点「保存」生效）", true);
+                } else {
+                    set_status(st, "无法读取所选图片，请选择 PNG / JPG / BMP / ICO 图片", false);
+                }
+                invalidate(st);
+            }
+        }
+        Act::SiteIconClear => {
+            set_text(hwnd, F_SITE_ICON, "");
+            invalidate(st);
+        }
         Act::SiteDel => {
             if let Some(i) = st.site_sel {
                 if i < st.work.websites.len() {
@@ -1121,6 +1191,11 @@ unsafe fn exec(st: &mut State, act: Act) {
         }
         Act::SiteAllTab(show) => {
             st.work.site_show_all_tab = show;
+            preview_changed(st);
+            invalidate(st);
+        }
+        Act::SiteHistoryTab(show) => {
+            st.work.site_show_history_tab = show;
             preview_changed(st);
             invalidate(st);
         }
@@ -1629,9 +1704,12 @@ pub unsafe fn open_settings_at(owner: HWND, cfg: &Config, start_page: usize) -> 
     // Native EDIT children for all text fields (hidden until their page shows).
     let mut edits = Vec::new();
     for (id, page) in FIELDS {
+        // The custom icon is chosen with the file picker, not typed.
+        let style = win::WS_CHILD | win::ES_AUTOHSCROLL
+            | if id == F_SITE_ICON { win::ES_READONLY } else { 0 };
         let eh = win::CreateWindowExW(
             0, win::wide("Edit").as_ptr(), win::wide("").as_ptr(),
-            win::WS_CHILD | win::ES_AUTOHSCROLL,
+            style,
             0, 0, 120, 28, hwnd, id as isize, hinstance, ptr::null(),
         );
         if eh != 0 {
@@ -2199,6 +2277,7 @@ mod preview_tests {
             let has_cols = count(&|a| matches!(a, Act::IconCols(_)));
             let has_cut = count(&|a| matches!(a, Act::CutOnDrop(_)));
             let has_site_all = count(&|a| matches!(a, Act::SiteAllTab(_)));
+            let has_site_history = count(&|a| matches!(a, Act::SiteHistoryTab(_)));
             let has_features = count(&|a| matches!(a, Act::FeatureTab(_)));
             let has_trigger = count(&|a| matches!(a, Act::ExpandTrigger(_)));
             let has_themes = count(&|a| matches!(a, Act::ThemePick(_)));
@@ -2213,12 +2292,15 @@ mod preview_tests {
             let has_global_at_due = count(&|a| matches!(a, Act::GlobalAtDue(_)));
             let has_toast_slider = count(&|a| matches!(a, Act::SliderToast));
             let has_paste_any = count(&|a| matches!(a, Act::PasteNoteAnyTab(_)));
+            let has_icon_pick = count(&|a| matches!(a, Act::SiteIconPick));
+            let has_icon_clear = count(&|a| matches!(a, Act::SiteIconClear));
             let field_ids: Vec<usize> = out.fields.iter().map(|f| f.0).collect();
             let todo_only = has_sound + has_sound_pick + has_default_remind + has_toast_slider
                 + has_global_at_due;
             assert_eq!(navs, PAGE_COUNT, "侧边栏应有 {} 个导航项", PAGE_COUNT);
             match page {
                 PAGE_GENERAL => {
+                    assert_eq!(has_icon_pick + has_icon_clear, 0, "只有网站直达页有图标选择按钮");
                     assert_eq!(has_features, 4, "常规页应有 4 个功能标签开关");
                     assert_eq!(has_hover, 2, "常规页应有「鼠标悬浮切换标签」开关");
                     assert_eq!(has_fullscreen, 2, "常规页应有「全屏时隐藏」开关");
@@ -2226,7 +2308,7 @@ mod preview_tests {
                     assert_eq!(has_trigger, 2, "常规页应有「靠近触发 / 点击触发」两档");
                     assert_eq!(has_prox, 1, "常规页应有「靠近触发距离」滑块");
                     assert_eq!(field_ids, vec![F_DELAY]);
-                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
+                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0 && has_site_history == 0
                         && has_themes == 0 && has_rows == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_LOOK => {
@@ -2236,13 +2318,16 @@ mod preview_tests {
                     assert_eq!(has_prox, 0);
                     assert_eq!(has_reset, 1);
                     assert!(field_ids.is_empty());
-                    assert!(has_all == 0 && has_site_all == 0 && has_features == 0 && has_hover == 0
+                    assert!(has_all == 0 && has_site_all == 0 && has_site_history == 0 && has_features == 0 && has_hover == 0
                         && has_fullscreen == 0 && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_SITES => {
                     assert_eq!(has_site_all, 2, "网站直达页应有「显示全部标签页」开关");
+                    assert_eq!(has_site_history, 2, "网站直达页应有「显示历史标签页」开关");
                     assert_eq!(has_rows, 7, "网格布局应有 3 档行 × 4 档列");
                     assert_eq!(field_ids, vec![F_SITE_NAME, F_SITE_URL, F_SITE_ICON]);
+                    assert_eq!(has_icon_pick, 1, "自定义图标应有「选择图片」按钮");
+                    assert_eq!(has_icon_clear, 1, "自定义图标应有「清除」按钮");
                     assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_hover == 0
                         && has_fullscreen == 0 && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
@@ -2251,7 +2336,7 @@ mod preview_tests {
                     assert_eq!(has_cols, 3, "桌面图标页应有 6/8/10 列三档密度");
                     assert_eq!(has_cut, 2, "桌面图标页应有拖入收纳 开启/关闭 两档");
                     assert!(field_ids.is_empty(), "桌面图标页不该再有输入框");
-                    assert!(has_site_all == 0 && has_features == 0 && has_hover == 0
+                    assert!(has_site_all == 0 && has_site_history == 0 && has_features == 0 && has_hover == 0
                         && has_fullscreen == 0 && has_autostart == 0 && todo_only == 0 && has_paste_any == 0);
                 }
                 PAGE_TODOS => {
@@ -2262,19 +2347,37 @@ mod preview_tests {
                     assert_eq!(has_default_remind, 5, "待办页应有 5 档新待办默认提醒");
                     assert_eq!(has_global_at_due, 2, "待办页应有「到时间提醒」全局开关");
                     assert!(field_ids.is_empty(), "待办页应为纯选项，不含输入框");
-                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
+                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0 && has_site_history == 0
                         && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_fullscreen == 0
                         && has_autostart == 0 && has_features == 0 && has_paste_any == 0);
                 }
                 PAGE_NOTES => {
                     assert_eq!(has_paste_any, 2, "便签页应有「任意标签粘贴到便签」开启/关闭两档");
                     assert_eq!(field_ids, vec![], "便签页应为纯选项，不含输入框");
-                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0
+                    assert!(has_all == 0 && has_cols == 0 && has_cut == 0 && has_site_all == 0 && has_site_history == 0
                         && has_themes == 0 && has_rows == 0 && has_hover == 0 && has_fullscreen == 0
                         && has_autostart == 0 && has_features == 0 && todo_only == 0);
                 }
                 _ => unreachable!(),
             }
+        }
+    }
+
+    #[test]
+    fn custom_icon_field_leaves_room_for_the_picker_buttons() {
+        let cfg = sample();
+        let (cw, ch) = (BASE_W as i32, BASE_H as i32);
+        let (_c, out) = paint(cw, ch, &view(&cfg, PAGE_SITES, 1.0));
+        let field = out.fields.iter().find(|f| f.0 == F_SITE_ICON).expect("icon field").1;
+        let pick = out.hits.iter().find(|h| h.4 == Act::SiteIconPick).expect("pick button");
+        let clear = out.hits.iter().find(|h| h.4 == Act::SiteIconClear).expect("clear button");
+        assert!(field.0 + field.2 <= pick.0, "icon field must not overlap the pick button");
+        assert!(pick.0 + pick.2 <= clear.0, "pick and clear buttons must not overlap");
+        assert_eq!(pick.1, field.1, "picker buttons share the icon row");
+        assert_eq!(clear.1, field.1);
+        assert!(field.2 >= 120, "icon path field must stay wide enough to read a path");
+        if size_of::<usize>() == 8 {
+            assert_eq!(size_of::<win::OPENFILENAMEW>(), 152, "x64 OPENFILENAMEW layout");
         }
     }
 

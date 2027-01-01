@@ -31,50 +31,52 @@ struct Gdiplus {
 }
 
 static mut GP: *mut Gdiplus = ptr::null_mut();
+/// Guards the one-time GDI+ startup: notes decode on the UI thread while
+/// favicon downloads decode icons on their own background threads.
+static GP_INIT: std::sync::Once = std::sync::Once::new();
 
 unsafe fn gp() -> Option<&'static Gdiplus> {
-    if !GP.is_null() {
-        return Some(&*GP);
-    }
-    let m: HMODULE = win::LoadLibraryW(win::wide("gdiplus.dll").as_ptr());
-    if m == 0 {
-        return None;
-    }
-    let sym = |name: &[u8]| -> *mut c_void {
-        win::GetProcAddress(m, name.as_ptr())
-    };
-    let startup = sym(b"GdiplusStartup\0");
-    let shutdown = sym(b"GdiplusShutdown\0");
-    let from_file = sym(b"GdipCreateBitmapFromFile\0");
-    let get_w = sym(b"GdipGetImageWidth\0");
-    let get_h = sym(b"GdipGetImageHeight\0");
-    let to_hbitmap = sym(b"GdipCreateHBITMAPFromBitmap\0");
-    let dispose = sym(b"GdipDisposeImage\0");
-    if [startup, shutdown, from_file, get_w, get_h, to_hbitmap, dispose]
-        .iter().any(|p| p.is_null())
-    {
-        config_log("gdiplus exports missing");
-        return None;
-    }
-    let input = StartupInput { version: 1, debug_cb: ptr::null_mut(), suppress_bg: 0, suppress_codecs: 0 };
-    let mut token: usize = 0;
-    let startup_fn: unsafe extern "system" fn(*mut usize, *const StartupInput, *mut c_void) -> i32 =
-        std::mem::transmute(startup);
-    let rc = startup_fn(&mut token, &input, ptr::null_mut());
-    if rc != 0 {
-        config_log(&format!("GdiplusStartup failed {}", rc));
-        return None;
-    }
-    let g = Box::new(Gdiplus {
-        from_file: std::mem::transmute(from_file),
-        get_w: std::mem::transmute(get_w),
-        get_h: std::mem::transmute(get_h),
-        to_hbitmap: std::mem::transmute(to_hbitmap),
-        dispose: std::mem::transmute(dispose),
+    GP_INIT.call_once(|| {
+        let m: HMODULE = win::LoadLibraryW(win::wide("gdiplus.dll").as_ptr());
+        if m == 0 {
+            return;
+        }
+        let sym = |name: &[u8]| -> *mut c_void {
+            win::GetProcAddress(m, name.as_ptr())
+        };
+        let startup = sym(b"GdiplusStartup\0");
+        let shutdown = sym(b"GdiplusShutdown\0");
+        let from_file = sym(b"GdipCreateBitmapFromFile\0");
+        let get_w = sym(b"GdipGetImageWidth\0");
+        let get_h = sym(b"GdipGetImageHeight\0");
+        let to_hbitmap = sym(b"GdipCreateHBITMAPFromBitmap\0");
+        let dispose = sym(b"GdipDisposeImage\0");
+        if [startup, shutdown, from_file, get_w, get_h, to_hbitmap, dispose]
+            .iter().any(|p| p.is_null())
+        {
+            config_log("gdiplus exports missing");
+            return;
+        }
+        let input = StartupInput { version: 1, debug_cb: ptr::null_mut(), suppress_bg: 0, suppress_codecs: 0 };
+        let mut token: usize = 0;
+        let startup_fn: unsafe extern "system" fn(*mut usize, *const StartupInput, *mut c_void) -> i32 =
+            std::mem::transmute(startup);
+        let rc = startup_fn(&mut token, &input, ptr::null_mut());
+        if rc != 0 {
+            config_log(&format!("GdiplusStartup failed {}", rc));
+            return;
+        }
+        let g = Box::new(Gdiplus {
+            from_file: std::mem::transmute(from_file),
+            get_w: std::mem::transmute(get_w),
+            get_h: std::mem::transmute(get_h),
+            to_hbitmap: std::mem::transmute(to_hbitmap),
+            dispose: std::mem::transmute(dispose),
+        });
+        // GDI+ stays initialized for the lifetime of the process (single startup).
+        GP = Box::into_raw(g);
     });
-    // GDI+ stays initialized for the lifetime of the process (single startup).
-    GP = Box::into_raw(g);
-    Some(&*GP)
+    if GP.is_null() { None } else { Some(&*GP) }
 }
 
 fn config_log(msg: &str) {
@@ -320,4 +322,85 @@ pub fn load_fit(path: &std::path::Path, max_w: u32, max_h: u32) -> Option<Rgba> 
     } else {
         Some(resample(&full, tw, th))
     }
+}
+
+/// Build an HICON from straight-alpha RGBA8 pixels (top-down) through
+/// CreateIconIndirect (32bpp colour bitmap + 1bpp mask).
+pub fn rgba_to_hicon(img: &Rgba) -> win::HICON {
+    unsafe {
+        let (w, h) = (img.w as i32, img.h as i32);
+        if w <= 0 || h <= 0 || img.px.len() < (w * h * 4) as usize {
+            return 0;
+        }
+        let dc = win::CreateCompatibleDC(0);
+        if dc == 0 {
+            return 0;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [0],
+        };
+        let mut bits: *mut c_void = ptr::null_mut();
+        let hbm = win::CreateDIBSection(dc, &bmi, 0, &mut bits, 0, 0);
+        if hbm == 0 || bits.is_null() {
+            win::DeleteDC(dc);
+            return 0;
+        }
+        let n = (w as usize) * (h as usize);
+        let dst = std::slice::from_raw_parts_mut(bits as *mut u8, n * 4);
+        for i in 0..n {
+            let o = i * 4;
+            dst[o] = img.px[o + 2];
+            dst[o + 1] = img.px[o + 1];
+            dst[o + 2] = img.px[o];
+            dst[o + 3] = img.px[o + 3];
+        }
+        let mask = win::CreateBitmap(w, h, 1, 1, ptr::null());
+        let mut ii = win::ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: hbm,
+        };
+        let hicon = win::CreateIconIndirect(&mut ii);
+        win::DeleteObject(hbm);
+        if mask != 0 {
+            win::DeleteObject(mask);
+        }
+        win::DeleteDC(dc);
+        hicon
+    }
+}
+
+/// Decode any GDI+-supported image (PNG / JPEG / GIF / BMP) into a square
+/// HICON of at most `max_px` px: aspect-fit, centred on transparency.
+/// Returns 0 when the file cannot be decoded.
+pub fn file_to_hicon(path: &std::path::Path, max_px: u32) -> win::HICON {
+    let Some(src) = load(path) else { return 0; };
+    let (fw, fh) = fit_dims(src.w, src.h, max_px.max(1), max_px.max(1));
+    let side = fw.max(fh).max(1);
+    let small = if fw == src.w && fh == src.h { src } else { resample_hq(&src, fw, fh) };
+    let (ox, oy) = ((side - fw) / 2, (side - fh) / 2);
+    let mut px = vec![0u8; (side * side * 4) as usize];
+    for y in 0..fh {
+        for x in 0..fw {
+            let s = ((y * fw + x) * 4) as usize;
+            let d = (((oy + y) * side + (ox + x)) * 4) as usize;
+            px[d..d + 4].copy_from_slice(&small.px[s..s + 4]);
+        }
+    }
+    rgba_to_hicon(&Rgba { w: side, h: side, px })
 }

@@ -1,11 +1,11 @@
 {
-  "version": "0.3.11",
-  "notes": "修复点击触发模式：现在只有真正点到顶部细条本身（按下与松开都在细条上）才会展开，细条下方的透明区域与两侧留白不再误触发。",
-  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.11/TinyIsland.exe",
+  "version": "0.3.12",
+  "notes": "网站直达新增「历史」标签（全部旁、可在设置隐藏、最多 20 条最近点击、右键可删单条/右下角清空并配岛内自绘确认弹窗，均不删除网站本身）；自定义图标改为本地选择图片并修复网页 favicon 自动读取；修复系统输入法全屏浮层导致细线偶发消失，托盘显示复位状态并增加诊断日志。",
+  "url": "https://github.com/Leefmoer/TinyIsland/releases/download/v0.3.12/TinyIsland.exe",
   "mirrors": [
-    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.11/TinyIsland.exe",
-    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.11/TinyIsland.exe"
+    "https://github.com/Leefmoer/TinyIsland/raw/refs/tags/v0.3.12/TinyIsland.exe",
+    "https://raw.githubusercontent.com/Leefmoer/TinyIsland/v0.3.12/TinyIsland.exe"
   ],
-  "sha256": "3f06564c84d95e28a56e0b5256165c4e4e1d6a82a3c796bd518085c50f984eb4",
-  "size": 876544
+  "sha256": "11af21ddad5ef734328d183256895cb6d839a49ff596b0738401ae086b6ac80b",
+  "size": 897024
 }

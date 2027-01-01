@@ -216,6 +216,35 @@ impl Default for ICONINFO {
     }
 }
 
+/// OPENFILENAMEW for GetOpenFileNameW (comdlg32). The x64 layout ends with
+/// pvReserved / dwReserved / FlagsEx and is 152 bytes.
+#[repr(C)]
+pub struct OPENFILENAMEW {
+    pub lStructSize: DWORD,
+    pub hwndOwner: HWND,
+    pub hInstance: HINSTANCE,
+    pub lpstrFilter: *const u16,
+    pub lpstrCustomFilter: *mut u16,
+    pub nMaxCustFilter: DWORD,
+    pub nFilterIndex: DWORD,
+    pub lpstrFile: *mut u16,
+    pub nMaxFile: DWORD,
+    pub lpstrFileTitle: *mut u16,
+    pub nMaxFileTitle: DWORD,
+    pub lpstrInitialDir: *const u16,
+    pub lpstrTitle: *const u16,
+    pub Flags: DWORD,
+    pub nFileOffset: WORD,
+    pub nFileExtension: WORD,
+    pub lpstrDefExt: *const u16,
+    pub lCustData: LPARAM,
+    pub lpfnHook: *mut c_void,
+    pub lpTemplateName: *const u16,
+    pub pvReserved: *mut c_void,
+    pub dwReserved: DWORD,
+    pub FlagsEx: DWORD,
+}
+
 #[repr(C)]
 pub struct SHFILEINFOW {
     pub hIcon: HICON,
@@ -351,6 +380,13 @@ pub const WM_APP_COLLAPSE: UINT = 0x0804;
 pub const WH_KEYBOARD_LL: c_int = 13;
 
 pub const ES_AUTOHSCROLL: DWORD = 0x0080;
+pub const ES_READONLY: DWORD = 0x0800;
+/// GetOpenFileNameW flags (comdlg32).
+pub const OFN_HIDEREADONLY: DWORD = 0x0000_0004;
+pub const OFN_NOCHANGEDIR: DWORD = 0x0000_0008;
+pub const OFN_PATHMUSTEXIST: DWORD = 0x0000_0800;
+pub const OFN_FILEMUSTEXIST: DWORD = 0x0000_1000;
+pub const OFN_EXPLORER: DWORD = 0x0008_0000;
 pub const WS_CHILD: DWORD = 0x4000_0000;
 pub const SW_SHOW: c_int = 5;
 
@@ -477,6 +513,7 @@ extern "system" {
     pub fn DestroyIcon(hIcon: HICON) -> BOOL;
     pub fn CopyIcon(hIcon: HICON) -> HICON;
     pub fn GetIconInfo(hIcon: HICON, piconinfo: *mut ICONINFO) -> BOOL;
+    pub fn CreateIconIndirect(piconinfo: *mut ICONINFO) -> HICON;
     pub fn SetForegroundWindow(hWnd: HWND) -> BOOL;
     pub fn SystemParametersInfoW(uiAction: UINT, uiParam: UINT, pvParam: *mut c_void, fWinIni: UINT) -> BOOL;
     pub fn GetCursorPos(lpPoint: *mut POINT) -> BOOL;
@@ -525,6 +562,7 @@ extern "system" {
     pub fn DeleteDC(hdc: HDC) -> BOOL;
     pub fn SelectObject(hdc: HDC, hgdiobj: isize) -> isize;
     pub fn DeleteObject(hObject: isize) -> BOOL;
+    pub fn CreateBitmap(nWidth: c_int, nHeight: c_int, nPlanes: UINT, nBitCount: UINT, lpBits: *const c_void) -> HBITMAP;
     pub fn CreateDIBSection(hdc: HDC, pbmi: *const BITMAPINFO, iUsage: UINT, ppvBits: *mut *mut c_void, hSection: HANDLE, dwOffset: DWORD) -> HBITMAP;
     pub fn CreateSolidBrush(crColor: DWORD) -> HBRUSH;
     pub fn CreateRoundRectRgn(x1: c_int, y1: c_int, x2: c_int, y2: c_int, w: c_int, h: c_int) -> HRGN;
@@ -590,6 +628,11 @@ extern "system" {
     pub fn DragAcceptFiles(hWnd: HWND, fAccept: BOOL);
     pub fn DragQueryFileW(hDrop: HDROP, iFile: UINT, lpszFile: *mut u16, cch: UINT) -> UINT;
     pub fn DragFinish(hDrop: HDROP);
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    pub fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> BOOL;
 }
 
 #[link(name = "winmm")]

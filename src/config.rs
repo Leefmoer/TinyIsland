@@ -116,6 +116,12 @@ pub const PROX_MIN: i32 = 0;
 pub const PROX_MAX: i32 = 160;
 pub const PROX_DEFAULT: i32 = 0;
 
+/// Pseudo tab index of the 网站直达 「历史」 tab. Category tabs use
+/// `0..site_tabs.len()`; this sentinel never collides with a real category.
+pub const SITE_TAB_HISTORY: usize = usize::MAX;
+/// How many recently clicked websites the 「历史」 tab remembers.
+pub const SITE_HISTORY_MAX: usize = 20;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub websites: Vec<Website>,
@@ -138,6 +144,10 @@ pub struct Config {
     pub site_tabs: Vec<String>,
     /// Whether the fixed "全部" tab is shown in the 网站直达 tab bar.
     pub site_show_all_tab: bool,
+    /// Whether the fixed "历史" (recently clicked) tab is shown in the 网站直达 tab bar.
+    pub site_show_history_tab: bool,
+    /// URLs of recently clicked websites, most recent first (max SITE_HISTORY_MAX).
+    pub site_history: Vec<String>,
     /// Whether the fixed "全部" tab is shown in the desktop-icon tab bar.
     pub show_all_tab: bool,
     /// Whether hovering a desktop-icon tab chip switches to that tab.
@@ -189,6 +199,8 @@ pub const DEFAULT_JSON: &str = r#"{
   ],
   "site_tabs": ["全部", "常用", "娱乐", "学习"],
   "site_show_all_tab": true,
+  "site_show_history_tab": true,
+  "site_history": [],
   "tabs": [
     { "name": "全部", "items": [] },
     { "name": "工作", "items": [] },
@@ -360,9 +372,15 @@ impl Config {
         vec!["全部".into(), "常用".into(), "娱乐".into(), "学习".into()]
     }
 
-    /// Clamp the selected 网站直达 tab and skip the fixed "全部" tab when hidden.
+    /// Clamp the selected 网站直达 tab and skip hidden fixed tabs.
     pub fn visible_site_tab(&self, tab: usize) -> usize {
         let n = self.site_tabs.len();
+        if tab == SITE_TAB_HISTORY {
+            if self.site_show_history_tab {
+                return SITE_TAB_HISTORY;
+            }
+            return if !self.site_show_all_tab && n > 1 { 1 } else { 0 };
+        }
         if n == 0 {
             return 0;
         }
@@ -378,10 +396,25 @@ impl Config {
         self.site_tabs.iter().position(|n| n == &w.tab).unwrap_or(0)
     }
 
-    /// Global website indices shown in category tab `tab`, in stored order.
-    /// The fixed "全部" tab (index 0) shows every website across all categories.
+    /// Global website indices shown in tab `tab`. The fixed "全部" tab (index 0)
+    /// shows every website in stored order; the fixed 「历史」 tab shows the
+    /// recently clicked websites, most recent first (max SITE_HISTORY_MAX).
     pub fn site_indices(&self, tab: usize) -> Vec<usize> {
         let t = self.visible_site_tab(tab);
+        if t == SITE_TAB_HISTORY {
+            let mut out: Vec<usize> = Vec::new();
+            for url in &self.site_history {
+                if let Some(i) = self.websites.iter().position(|w| &w.url == url) {
+                    if !out.contains(&i) {
+                        out.push(i);
+                    }
+                }
+                if out.len() >= SITE_HISTORY_MAX {
+                    break;
+                }
+            }
+            return out;
+        }
         if t == 0 {
             return (0..self.websites.len()).collect();
         }
@@ -389,6 +422,44 @@ impl Config {
             .filter(|(_, w)| self.site_tab_index(w) == t)
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// Record that the website with this URL was just opened: it moves to the
+    /// front of the 「历史」 list, duplicates collapse and the list stays at
+    /// most SITE_HISTORY_MAX entries. Returns false for an empty URL.
+    pub fn record_site_click(&mut self, url: &str) -> bool {
+        let url = url.trim();
+        if url.is_empty() {
+            return false;
+        }
+        self.prune_site_history();
+        self.site_history.retain(|u| u != url);
+        self.site_history.insert(0, url.to_string());
+        self.site_history.truncate(SITE_HISTORY_MAX);
+        true
+    }
+
+    /// Drop 「历史」 entries whose URL no longer belongs to any configured website.
+    pub fn prune_site_history(&mut self) {
+        let websites = &self.websites;
+        self.site_history.retain(|u| websites.iter().any(|w| w.url == *u));
+        self.site_history.truncate(SITE_HISTORY_MAX);
+    }
+
+    /// Remove one URL from the 「历史」 list only; the website itself is kept.
+    pub fn remove_site_history(&mut self, url: &str) -> bool {
+        let before = self.site_history.len();
+        self.site_history.retain(|u| u != url);
+        self.site_history.len() != before
+    }
+
+    /// Clear every 「历史」 record without touching any configured website.
+    pub fn clear_site_history(&mut self) -> bool {
+        if self.site_history.is_empty() {
+            return false;
+        }
+        self.site_history.clear();
+        true
     }
 
     /// Move website `from` into category tab `to_tab`, inserted before global
@@ -417,6 +488,7 @@ impl Config {
     pub fn rename_site_tab(&mut self, i: usize, new_name: &str) -> bool {
         let new_name = new_name.trim();
         if i == 0 || i >= self.site_tabs.len() || new_name.is_empty()
+            || new_name == "历史"
             || self.site_tabs.iter().any(|n| n == new_name) {
             return false;
         }
@@ -841,6 +913,19 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
         site_tabs = Config::default_site_tabs();
     }
     let site_show_all_tab = root.get("site_show_all_tab").and_then(|v| v.as_bool()).unwrap_or(true);
+    let site_show_history_tab = root.get("site_show_history_tab").and_then(|v| v.as_bool()).unwrap_or(true);
+    let mut site_history: Vec<String> = Vec::new();
+    if let Some(arr) = root.get("site_history").and_then(|v| v.as_arr()) {
+        for item in arr {
+            if let Some(u) = item.as_str() {
+                let u = u.trim();
+                if !u.is_empty() && !site_history.iter().any(|x| x == u) {
+                    site_history.push(u.to_string());
+                }
+            }
+        }
+    }
+    site_history.truncate(SITE_HISTORY_MAX);
     let mut websites = Vec::new();
     if let Some(arr) = root.get("websites").and_then(|v| v.as_arr()) {
         for item in arr {
@@ -957,7 +1042,8 @@ pub fn parse_config(s: &str) -> Result<Config, String> {
         }
     }
     Ok(Config {
-        websites, site_tabs, site_show_all_tab, tabs, moved, site_cols, site_rows,
+        websites, site_tabs, site_show_all_tab, site_show_history_tab, site_history,
+        tabs, moved, site_cols, site_rows,
         collapse_delay_ms, hover_expand_px, expand_on_click, island_width, island_height, collapsed_width, theme, show_all_tab,
         hover_switch_tab, hide_on_fullscreen, autostart, todo_remind_sound, todo_sound, todo_toast_secs,
         todo_default_remind_min, todo_global_at_due, icon_cols, cut_on_drop, notes, todos,
@@ -1037,8 +1123,15 @@ pub fn to_json(cfg: &Config) -> String {
         out.push_str(&jstr(t));
     }
     out.push_str(&format!(
-        "],\n  \"site_show_all_tab\": {},\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"expand_on_click\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"collapsed_width\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"hide_on_fullscreen\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {},\n  \"paste_note_any_tab\": {}\n}}\n",
+        "],\n  \"site_show_all_tab\": {},\n  \"site_show_history_tab\": {},\n  \"site_history\": [",
         if cfg.site_show_all_tab { "true" } else { "false" },
+        if cfg.site_show_history_tab { "true" } else { "false" }));
+    for (i, u) in cfg.site_history.iter().enumerate() {
+        if i > 0 { out.push_str(", "); }
+        out.push_str(&jstr(u));
+    }
+    out.push_str(&format!(
+        "],\n  \"site_cols\": {},\n  \"site_rows\": {},\n  \"collapse_delay_ms\": {},\n  \"hover_expand_px\": {},\n  \"expand_on_click\": {},\n  \"island_width\": {},\n  \"island_height\": {},\n  \"collapsed_width\": {},\n  \"theme\": {},\n  \"show_all_tab\": {},\n  \"hover_switch_tab\": {},\n  \"hide_on_fullscreen\": {},\n  \"autostart\": {},\n  \"todo_remind_sound\": {},\n  \"todo_sound\": {},\n  \"todo_toast_secs\": {},\n  \"todo_default_remind_min\": {},\n  \"todo_global_at_due\": {},\n  \"icon_cols\": {},\n  \"cut_on_drop\": {},\n  \"show_sites\": {},\n  \"show_icons\": {},\n  \"show_todos\": {},\n  \"show_notes\": {},\n  \"paste_note_any_tab\": {}\n}}\n",
         cfg.cols(), cfg.rows(), cfg.collapse_delay_ms, cfg.hover_expand_px,
         if cfg.expand_on_click { "true" } else { "false" },
         cfg.width(), cfg.height(), cfg.collapsed_w(), jstr(&cfg.theme),
@@ -1094,6 +1187,8 @@ mod tests {
         assert_eq!(c.websites[0].tab, "全部");
         assert_eq!(c.site_tabs, vec!["全部", "常用", "娱乐", "学习"]);
         assert!(c.site_show_all_tab);
+        assert!(c.site_show_history_tab, "历史标签默认显示");
+        assert!(c.site_history.is_empty(), "历史记录默认空");
         assert!(c.tabs.len() >= 5);
         assert!(c.tabs.iter().all(|t| t.items.is_empty()));
         assert_eq!((c.cols(), c.rows()), (4, 2));
@@ -1126,6 +1221,8 @@ mod tests {
         c.websites[0].icon = "C:\\icons\\gh.ico".into();
         c.websites[0].tab = "娱乐".into();
         c.site_show_all_tab = false;
+        c.site_show_history_tab = false;
+        c.site_history = vec!["https://github.com".into(), "https://b.example/x?a=1".into()];
         c.tabs[0].items.push("C:\\Users\\me\\Desktop\\a.lnk".into());
         c.site_cols = 3;
         c.site_rows = 1;
@@ -1170,6 +1267,8 @@ mod tests {
         assert_eq!(c2.websites[0].tab, "娱乐");
         assert_eq!(c2.site_tabs, vec!["全部", "常用", "娱乐", "学习"]);
         assert!(!c2.site_show_all_tab);
+        assert!(!c2.site_show_history_tab, "site_show_history_tab should round-trip");
+        assert_eq!(c2.site_history, c.site_history, "site_history should round-trip in order");
         assert_eq!(c2.tabs[0].items, c.tabs[0].items);
         assert_eq!((c2.cols(), c2.rows()), (3, 1));
         assert_eq!((c2.island_width, c2.island_height), (900, 500));
@@ -1215,6 +1314,8 @@ mod tests {
         assert!(c.show_all_tab);
         assert_eq!(c.site_tabs, vec!["全部", "常用", "娱乐", "学习"]);
         assert!(c.site_show_all_tab);
+        assert!(c.site_show_history_tab, "旧配置未写 site_show_history_tab 时默认显示历史标签");
+        assert!(c.site_history.is_empty(), "旧配置未写 site_history 时历史为空");
         assert!(!c.hover_switch_tab, "旧配置未写 hover_switch_tab 时默认关闭悬浮切换");
         assert!(!c.expand_on_click, "旧配置未写 expand_on_click 时默认靠近触发");
         assert_eq!(c.collapsed_w(), COLLAPSED_LINE_DEFAULT, "旧配置未写 collapsed_width 时用默认细线宽");
@@ -1432,6 +1533,90 @@ mod tests {
         let lc = parse_config(legacy).unwrap();
         assert_eq!(lc.websites[0].tab, "全部");
         assert_eq!(lc.site_indices(0), vec![0]);
+    }
+
+    #[test]
+    fn site_history_keeps_recent_clicks_most_recent_first() {
+        let mut c = Config::default();
+        c.websites = vec![
+            Website { name: "A".into(), url: "https://a.test".into(), icon: String::new(), tab: "全部".into() },
+            Website { name: "B".into(), url: "https://b.test".into(), icon: String::new(), tab: "全部".into() },
+            Website { name: "C".into(), url: "https://c.test".into(), icon: String::new(), tab: "全部".into() },
+        ];
+        assert!(c.site_indices(SITE_TAB_HISTORY).is_empty());
+        // Clicking A, then B, then C lists the newest first.
+        c.record_site_click("https://a.test");
+        c.record_site_click("https://b.test");
+        c.record_site_click("https://c.test");
+        assert_eq!(c.site_indices(SITE_TAB_HISTORY), vec![2, 1, 0]);
+        // Clicking A again moves it to the front without duplicating it.
+        c.record_site_click("https://a.test");
+        assert_eq!(c.site_indices(SITE_TAB_HISTORY), vec![0, 2, 1]);
+        assert_eq!(c.site_history.len(), 3);
+        // History follows the websites: reordering does not change the URLs shown.
+        c.move_site(2, 0); // C, A, B
+        let names: Vec<&str> = c.site_indices(SITE_TAB_HISTORY).iter()
+            .map(|&i| c.websites[i].name.as_str()).collect();
+        assert_eq!(names, vec!["A", "C", "B"]);
+        // Removing a record keeps the website itself.
+        assert!(c.remove_site_history("https://c.test"));
+        assert!(!c.remove_site_history("https://c.test"));
+        assert_eq!(c.websites.len(), 3);
+        assert_eq!(c.site_indices(SITE_TAB_HISTORY), vec![1, 2]);
+        // Clearing the whole history leaves the websites themselves intact.
+        assert!(c.clear_site_history());
+        assert!(!c.clear_site_history());
+        assert!(c.site_indices(SITE_TAB_HISTORY).is_empty());
+        assert_eq!(c.websites.len(), 3);
+        c.record_site_click("https://a.test");
+        c.record_site_click("https://b.test");
+        // Deleting a website makes its history entry vanish via pruning.
+        c.websites.retain(|w| w.url != "https://a.test");
+        c.prune_site_history();
+        assert_eq!(c.site_history, vec!["https://b.test"]);
+        // At most 20 entries are kept; the oldest fall off.
+        let mut many = Config::default();
+        many.websites.clear();
+        for i in 0..25 {
+            let url = format!("https://s{}.test", i);
+            many.websites.push(Website { name: format!("S{}", i), url: url.clone(), icon: String::new(), tab: "全部".into() });
+            many.record_site_click(&url);
+        }
+        assert_eq!(many.site_history.len(), SITE_HISTORY_MAX);
+        assert_eq!(many.site_history[0], "https://s24.test");
+        assert_eq!(many.site_history[SITE_HISTORY_MAX - 1], "https://s5.test");
+        assert_eq!(many.site_indices(SITE_TAB_HISTORY).len(), 20);
+        // parse caps hand-written history at 20 and drops duplicates.
+        let mut json = String::from(r#"{ "websites": [{ "name": "A", "url": "https://a.test", "icon": "", "tab": "全部" }], "site_history": ["https://a.test", "https://a.test""#);
+        for i in 0..24 {
+            json.push_str(&format!(", \"https://x{}.test\"", i));
+        }
+        json.push_str("] }");
+        let pc = parse_config(&json).unwrap();
+        assert_eq!(pc.site_history.len(), SITE_HISTORY_MAX);
+        assert_eq!(pc.site_history[0], "https://a.test");
+    }
+
+    #[test]
+    fn history_tab_visibility_and_drag_target_guards() {
+        let mut c = Config::default();
+        assert_eq!(c.visible_site_tab(SITE_TAB_HISTORY), SITE_TAB_HISTORY);
+        // Hidden 历史 falls back to 全部, or the first category when 全部 is hidden too.
+        c.site_show_history_tab = false;
+        assert_eq!(c.visible_site_tab(SITE_TAB_HISTORY), 0);
+        assert_eq!(c.site_indices(SITE_TAB_HISTORY), c.site_indices(0));
+        c.site_show_all_tab = false;
+        assert_eq!(c.visible_site_tab(SITE_TAB_HISTORY), 1);
+        // Moving a site requires a real category; the history sentinel is rejected.
+        c.site_show_all_tab = true;
+        c.site_show_history_tab = true;
+        assert!(!c.move_site_to_tab(0, SITE_TAB_HISTORY, None));
+        assert!(!c.rename_site_tab(1, "历史"));
+        assert!(c.rename_site_tab(1, "收藏"));
+        assert_eq!(c.websites[0].tab, "全部");
+        // Legacy configs with a category literally named 历史 still parse.
+        let legacy = r#"{ "websites": [], "site_tabs": ["全部", "历史"], "tabs": [] }"#;
+        assert_eq!(parse_config(legacy).unwrap().site_tabs, vec!["全部", "历史"]);
     }
 
     #[test]
